@@ -80,4 +80,28 @@ class OpenAITranslator : AbstractOpenAiTranslator() {
             payload["reasoning_effort"] = "minimal"
         }
     }
+
+    override fun applyMinMaxTokens(
+        payload: MutableMap<String, Any>,
+        modelName: String,
+        useResponsesApi: Boolean,
+        minMaxTokens: Int
+    ) {
+        if (useResponsesApi) {
+            val existing = (payload["max_output_tokens"] as? Number)?.toInt() ?: 0
+            if (existing < minMaxTokens) {
+                payload["max_output_tokens"] = minMaxTokens
+            }
+        } else if (isNonReasoningOpenAiModel(modelName)) {
+            val existing = (payload["max_tokens"] as? Number)?.toInt() ?: 0
+            if (existing < minMaxTokens) {
+                payload["max_tokens"] = minMaxTokens
+            }
+        } else {
+            val existing = (payload["max_completion_tokens"] as? Number)?.toInt() ?: 0
+            if (existing < minMaxTokens) {
+                payload["max_completion_tokens"] = minMaxTokens
+            }
+        }
+    }
 }

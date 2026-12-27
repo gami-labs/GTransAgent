@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.json.JsonMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
-import io.grpc.Status
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -38,7 +37,7 @@ enum class JsonFormatMode {
 
 /**
  * Shared HTTP execution, structured-output schema negotiation, thinking-parameter fallback,
- * content-filter classification, and defensive JSON normalization utilities for LLM translators.
+ * content-filter classification, cancellation-aware retry, and defensive JSON normalization utilities for LLM translators.
  */
 object LlmTranslationSupport {
 
@@ -72,16 +71,18 @@ object LlmTranslationSupport {
     private val INLINE_FENCE_LANG_PREFIX_REGEX = Regex("^[a-zA-Z0-9_-]+\\s+")
     private val LEADING_THINK_BLOCK_REGEX = Regex("^(?:\\s*<think>[\\s\\S]*?</think>\\s*)+", RegexOption.IGNORE_CASE)
     private val EMBEDDED_FENCE_REGEX = Regex("```(?:json|JSON)?\\s*([\\[{][\\s\\S]*?[\\]}])\\s*```")
-    private val DOUBLE_WRAPPED_OBJECT_ARRAY_REGEX = Regex("^\\[\\s*(\\{\\s*\"translations\"\\s*:[\\s\\S]*\\})\\s*\\]$")
 
     private val TRANSLATIONS_LIST_KEYS = listOf("translations", "items", "data", "results", "result")
 
     private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504, 529)
+    // Only deterministic auth/endpoint misconfigurations (401, non-filter 403, 404) trip the chapter fatal circuit breaker;
+    // non-filter 400/422 (e.g. context_length_exceeded on a large part or single-batch parameter rejection) fail only that call.
+    private val FATAL_HTTP_CODES = setOf(401, 403, 404)
 
     private val CONTENT_FILTER_BODY_REGEX = Regex(
-        "(?:content_filter|content_policy_violation|DataInspectionFailed|inappropriate content|" +
-            "Content Exists Risk|SensitiveContentDetected|\"code\"\\s*:\\s*\"?1301\"?|moderation_blocked|" +
-            "safety_system|prohibited_content|model_armor|output_moderation|input_moderation)",
+        "(?:content[\\s_-]*filter(?:ing)?|content[\\s_-]*policy(?:[\\s_-]*violation)?|DataInspectionFailed|inappropriate content|" +
+            "Content Exists Risk|SensitiveContentDetected|\"code\"\\s*:\\s*\"?1301\"?|moderation[\\s_-]*blocked|" +
+            "safety[\\s_-]*system|usage[\\s_-]*policy|prohibited[\\s_-]*content|model[\\s_-]*armor|output[\\s_-]*moderation|input[\\s_-]*moderation)",
         RegexOption.IGNORE_CASE
     )
 
@@ -116,46 +117,181 @@ object LlmTranslationSupport {
         RegexOption.IGNORE_CASE
     )
 
-    /** Strict JSON Schema for batch translation items: {"translations": [{"id": 1, "text": "..."}]}. */
+    private val TRANSLATION_ITEM_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "object",
+        "properties" to linkedMapOf(
+            "id" to mapOf("type" to "integer"),
+            "text" to mapOf("type" to "string")
+        ),
+        "required" to listOf("id", "text"),
+        "additionalProperties" to false
+    )
+
+    private val INLINE_NAME_ITEM_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "object",
+        "properties" to linkedMapOf(
+            "src" to mapOf("type" to "string"),
+            "target" to mapOf("type" to "string")
+        ),
+        "required" to listOf("src", "target"),
+        "additionalProperties" to false
+    )
+
+    private val CHAPTER_NAME_ITEM_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "object",
+        "properties" to linkedMapOf(
+            "stem" to mapOf("type" to "string"),
+            "surfaces" to linkedMapOf(
+                "type" to "array",
+                "items" to mapOf("type" to "string")
+            ),
+            "gender" to mapOf("type" to "string"),
+            "target" to mapOf("type" to "string")
+        ),
+        "required" to listOf("stem", "surfaces", "gender", "target"),
+        "additionalProperties" to false
+    )
+
+    /** Strict JSON Schema for batch translation items: `{"translations": [{"id": 1, "text": "..."}]}`. */
     val TRANSLATIONS_SCHEMA_MAP: Map<String, Any> = linkedMapOf(
         "type" to "object",
         "properties" to linkedMapOf(
             "translations" to linkedMapOf(
                 "type" to "array",
-                "items" to linkedMapOf(
-                    "type" to "object",
-                    "properties" to linkedMapOf(
-                        "id" to mapOf("type" to "integer"),
-                        "text" to mapOf("type" to "string")
-                    ),
-                    "required" to listOf("id", "text"),
-                    "additionalProperties" to false
-                )
+                "items" to TRANSLATION_ITEM_SCHEMA
             )
         ),
         "required" to listOf("translations"),
         "additionalProperties" to false
     )
 
-    /** Gemini GenerateContent responseSchema with explicit propertyOrdering. */
+    /** Strict JSON Schema for Reader live batch translation with inline character names. */
+    val TRANSLATIONS_WITH_NAMES_SCHEMA_MAP: Map<String, Any> = linkedMapOf(
+        "type" to "object",
+        "properties" to linkedMapOf(
+            "translations" to linkedMapOf(
+                "type" to "array",
+                "items" to TRANSLATION_ITEM_SCHEMA
+            ),
+            "names" to linkedMapOf(
+                "type" to "array",
+                "items" to INLINE_NAME_ITEM_SCHEMA
+            )
+        ),
+        "required" to listOf("translations", "names"),
+        "additionalProperties" to false
+    )
+
+    /** Strict JSON Schema for whole-chapter character-name extraction. */
+    val CHAPTER_NAMES_SCHEMA_MAP: Map<String, Any> = linkedMapOf(
+        "type" to "object",
+        "properties" to linkedMapOf(
+            "names" to linkedMapOf(
+                "type" to "array",
+                "items" to CHAPTER_NAME_ITEM_SCHEMA
+            )
+        ),
+        "required" to listOf("names"),
+        "additionalProperties" to false
+    )
+
+    private val GEMINI_TRANSLATION_ITEM_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "OBJECT",
+        "properties" to linkedMapOf(
+            "id" to mapOf("type" to "INTEGER"),
+            "text" to mapOf("type" to "STRING")
+        ),
+        "required" to listOf("id", "text"),
+        "propertyOrdering" to listOf("id", "text")
+    )
+
+    /** Gemini GenerateContent responseSchema for standard batch translations. */
     val GEMINI_TRANSLATIONS_RESPONSE_SCHEMA: Map<String, Any> = linkedMapOf(
         "type" to "OBJECT",
         "properties" to linkedMapOf(
             "translations" to linkedMapOf(
                 "type" to "ARRAY",
-                "items" to linkedMapOf(
-                    "type" to "OBJECT",
-                    "properties" to linkedMapOf(
-                        "id" to mapOf("type" to "INTEGER"),
-                        "text" to mapOf("type" to "STRING")
-                    ),
-                    "required" to listOf("id", "text"),
-                    "propertyOrdering" to listOf("id", "text")
-                )
+                "items" to GEMINI_TRANSLATION_ITEM_SCHEMA
             )
         ),
         "required" to listOf("translations"),
         "propertyOrdering" to listOf("translations")
+    )
+
+    /** Gemini GenerateContent responseSchema for live translations with inline character names. */
+    val GEMINI_TRANSLATIONS_WITH_NAMES_RESPONSE_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "OBJECT",
+        "properties" to linkedMapOf(
+            "translations" to linkedMapOf(
+                "type" to "ARRAY",
+                "items" to GEMINI_TRANSLATION_ITEM_SCHEMA
+            ),
+            "names" to linkedMapOf(
+                "type" to "ARRAY",
+                "items" to linkedMapOf(
+                    "type" to "OBJECT",
+                    "properties" to linkedMapOf(
+                        "src" to mapOf("type" to "STRING"),
+                        "target" to mapOf("type" to "STRING")
+                    ),
+                    "required" to listOf("src", "target"),
+                    "propertyOrdering" to listOf("src", "target")
+                )
+            )
+        ),
+        "required" to listOf("translations", "names"),
+        "propertyOrdering" to listOf("translations", "names")
+    )
+
+    /** Gemini GenerateContent responseSchema for whole-chapter character-name extraction. */
+    val GEMINI_CHAPTER_NAMES_RESPONSE_SCHEMA: Map<String, Any> = linkedMapOf(
+        "type" to "OBJECT",
+        "properties" to linkedMapOf(
+            "names" to linkedMapOf(
+                "type" to "ARRAY",
+                "items" to linkedMapOf(
+                    "type" to "OBJECT",
+                    "properties" to linkedMapOf(
+                        "stem" to mapOf("type" to "STRING"),
+                        "surfaces" to linkedMapOf(
+                            "type" to "ARRAY",
+                            "items" to mapOf("type" to "STRING")
+                        ),
+                        "gender" to mapOf("type" to "STRING"),
+                        "target" to mapOf("type" to "STRING")
+                    ),
+                    "required" to listOf("stem", "surfaces", "gender", "target"),
+                    "propertyOrdering" to listOf("stem", "surfaces", "gender", "target")
+                )
+            )
+        ),
+        "required" to listOf("names"),
+        "propertyOrdering" to listOf("names")
+    )
+
+    private val KNOWN_DEFAULT_BATCH_SYSTEM_PROMPTS_NORMALIZED: Set<String> = setOf(
+        normalizePromptWhitespace(
+            """
+            You are a professional translation processor. Strictly follow:
+            1. Maintain strict ID-text correspondence
+            2. Detect and correct OCR errors (e.g., character confusion, missing symbols)
+            3. Apply vocabulary replacements during translation
+            4. Preserve JSON structure with proper escaping
+            5. Output only required translations
+            """
+        )
+    )
+
+    private val KNOWN_DEFAULT_LOCAL_SYSTEM_PROMPTS_NORMALIZED: Set<String> = setOf(
+        normalizePromptWhitespace(
+            """
+            You are a professional translator to {{targetLang}}.
+            Source text is from OCR and may have minor errors—infer the intended meaning.
+            Produce only the {{targetLang}} translation, no explanations or commentary.
+            Keep abbreviations, codes, and identifiers as-is.
+            Maintain original formatting (e.g., line breaks, punctuation).
+            """
+        )
     )
 
     data class RawHttpResult(
@@ -165,6 +301,36 @@ object LlmTranslationSupport {
         val headers: Headers,
         val elapsedMs: Long
     )
+
+    fun normalizePromptWhitespace(prompt: String): String {
+        return prompt.replace(Regex("\\s+"), " ").trim()
+    }
+
+    fun isBuiltInBatchSystemPrompt(prompt: String): Boolean {
+        val norm = normalizePromptWhitespace(prompt)
+        return norm.isEmpty() || norm in KNOWN_DEFAULT_BATCH_SYSTEM_PROMPTS_NORMALIZED
+    }
+
+    fun isBuiltInLocalSystemPrompt(prompt: String): Boolean {
+        val norm = normalizePromptWhitespace(prompt)
+        return norm.isEmpty() || norm in KNOWN_DEFAULT_LOCAL_SYSTEM_PROMPTS_NORMALIZED
+    }
+
+    fun schemaMapFor(schemaType: LlmJsonSchemaType): Map<String, Any> {
+        return when (schemaType) {
+            LlmJsonSchemaType.TRANSLATIONS -> TRANSLATIONS_SCHEMA_MAP
+            LlmJsonSchemaType.TRANSLATIONS_WITH_NAMES -> TRANSLATIONS_WITH_NAMES_SCHEMA_MAP
+            LlmJsonSchemaType.CHAPTER_NAMES -> CHAPTER_NAMES_SCHEMA_MAP
+        }
+    }
+
+    fun geminiSchemaMapFor(schemaType: LlmJsonSchemaType): Map<String, Any> {
+        return when (schemaType) {
+            LlmJsonSchemaType.TRANSLATIONS -> GEMINI_TRANSLATIONS_RESPONSE_SCHEMA
+            LlmJsonSchemaType.TRANSLATIONS_WITH_NAMES -> GEMINI_TRANSLATIONS_WITH_NAMES_RESPONSE_SCHEMA
+            LlmJsonSchemaType.CHAPTER_NAMES -> GEMINI_CHAPTER_NAMES_RESPONSE_SCHEMA
+        }
+    }
 
     /**
      * Resolve an API key from YAML config first, falling back to environment variables in order.
@@ -183,16 +349,19 @@ object LlmTranslationSupport {
     }
 
     /**
-     * Build the Chat Completions response_format object for the active JsonFormatMode.
+     * Build the Chat Completions response_format object for the active JsonFormatMode and schemaType.
      */
-    fun buildChatCompletionsResponseFormat(mode: JsonFormatMode): Map<String, Any>? {
+    fun buildChatCompletionsResponseFormat(
+        mode: JsonFormatMode,
+        schemaType: LlmJsonSchemaType = LlmJsonSchemaType.TRANSLATIONS
+    ): Map<String, Any>? {
         return when (mode) {
             JsonFormatMode.JSON_SCHEMA -> linkedMapOf(
                 "type" to "json_schema",
                 "json_schema" to linkedMapOf(
-                    "name" to "translations_response",
+                    "name" to schemaType.schemaName,
                     "strict" to true,
-                    "schema" to TRANSLATIONS_SCHEMA_MAP
+                    "schema" to schemaMapFor(schemaType)
                 )
             )
             JsonFormatMode.JSON_OBJECT -> mapOf("type" to "json_object")
@@ -201,16 +370,19 @@ object LlmTranslationSupport {
     }
 
     /**
-     * Build the OpenAI Responses API (/v1/responses) text.format object for the active JsonFormatMode.
+     * Build the OpenAI Responses API (/v1/responses) text.format object for the active JsonFormatMode and schemaType.
      */
-    fun buildOpenAiResponsesTextConfig(mode: JsonFormatMode): Map<String, Any>? {
+    fun buildOpenAiResponsesTextConfig(
+        mode: JsonFormatMode,
+        schemaType: LlmJsonSchemaType = LlmJsonSchemaType.TRANSLATIONS
+    ): Map<String, Any>? {
         return when (mode) {
             JsonFormatMode.JSON_SCHEMA -> mapOf(
                 "format" to linkedMapOf(
                     "type" to "json_schema",
-                    "name" to "translations_response",
+                    "name" to schemaType.schemaName,
                     "strict" to true,
-                    "schema" to TRANSLATIONS_SCHEMA_MAP
+                    "schema" to schemaMapFor(schemaType)
                 )
             )
             JsonFormatMode.JSON_OBJECT -> mapOf("format" to mapOf("type" to "json_object"))
@@ -221,12 +393,15 @@ object LlmTranslationSupport {
     /**
      * Build the Anthropic Messages API output_config parameter for strict JSON Schema output.
      */
-    fun buildAnthropicOutputConfig(mode: JsonFormatMode): Map<String, Any>? {
+    fun buildAnthropicOutputConfig(
+        mode: JsonFormatMode,
+        schemaType: LlmJsonSchemaType = LlmJsonSchemaType.TRANSLATIONS
+    ): Map<String, Any>? {
         if (mode != JsonFormatMode.JSON_SCHEMA) return null
         return mapOf(
             "format" to linkedMapOf(
                 "type" to "json_schema",
-                "schema" to TRANSLATIONS_SCHEMA_MAP
+                "schema" to schemaMapFor(schemaType)
             )
         )
     }
@@ -327,6 +502,34 @@ object LlmTranslationSupport {
     }
 
     /**
+     * Classify an upstream non-2xx HTTP response into a typed [LlmChatException] while preserving
+     * concise, secret-redacted gRPC status descriptions.
+     */
+    fun classifyHttpFailure(
+        httpCode: Int,
+        rawBody: String?,
+        providerTag: String,
+        modelName: String,
+        secretToRedact: String?
+    ): LlmChatException {
+        val errorSummary = extractConciseErrorMessage(rawBody, secretToRedact)
+        if (isContentFilterError(httpCode, rawBody)) {
+            val desc = "$providerTag content filtered, model:$modelName, code:$httpCode, detail:$errorSummary"
+            return LlmContentFilteredException(desc, providerTag, desc)
+        }
+        val description = if (errorSummary.isNotEmpty()) {
+            "$providerTag return code invalid, model:$modelName, code:$httpCode, detail:$errorSummary"
+        } else {
+            "$providerTag return code invalid, model:$modelName, code:$httpCode"
+        }
+        return if (httpCode in FATAL_HTTP_CODES) {
+            LlmFatalException(description, httpCode = httpCode, grpcStatusDescription = description)
+        } else {
+            LlmTransientException(description, httpCode = httpCode, grpcStatusDescription = description)
+        }
+    }
+
+    /**
      * Sanitize and cap an upstream error body so secrets are redacted and gRPC HTTP/2 headers remain bounded.
      */
     fun extractConciseErrorMessage(
@@ -368,8 +571,8 @@ object LlmTranslationSupport {
     }
 
     /**
-     * Execute a synchronous JSON POST request with automatic Response cleanup and single fast retry
-     * on transient network/5xx/429/529 failures (never retrying timeouts or thread interrupts).
+     * Execute a synchronous JSON POST request with automatic Response cleanup, optional active [Call]
+     * cancellation registration, and single fast retry on transient network/5xx/429/529 failures.
      */
     fun executePostWithRetry(
         client: OkHttpClient,
@@ -379,11 +582,13 @@ object LlmTranslationSupport {
         logger: Logger,
         providerTag: String,
         secretToRedact: String? = null,
-        maxTransientRetries: Int = 1
+        maxTransientRetries: Int = 1,
+        cancellation: ReaderCancellationToken? = null
     ): RawHttpResult {
         var attempt = 0
         val maxAttempts = maxTransientRetries.coerceAtLeast(0) + 1
         while (true) {
+            cancellation?.throwIfCancelled()
             attempt++
             val begin = System.currentTimeMillis()
             val requestBuilder = Request.Builder()
@@ -391,8 +596,10 @@ object LlmTranslationSupport {
                 .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
             headers.forEach { (k, v) -> requestBuilder.header(k, v) }
 
+            val call = client.newCall(requestBuilder.build())
+            cancellation?.register(call)
             try {
-                client.newCall(requestBuilder.build()).execute().use { response ->
+                call.execute().use { response ->
                     val elapsed = System.currentTimeMillis() - begin
                     val bodyStr = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
@@ -407,24 +614,34 @@ object LlmTranslationSupport {
                                     extractConciseErrorMessage(bodyStr, secretToRedact)
                                 }"
                             )
-                            sleepQuietly(backoffMs)
+                            sleepWithCancellation(backoffMs, cancellation)
                             return@use
                         }
                     }
                     return RawHttpResult(code, false, bodyStr, response.headers, elapsed)
                 }
+            } catch (e: LlmCancelledException) {
+                throw e
             } catch (e: InterruptedIOException) {
+                if (cancellation?.isCancelled() == true || call.isCanceled()) {
+                    throw LlmCancelledException("HTTP call cancelled", e)
+                }
                 throw e
             } catch (e: IOException) {
+                if (cancellation?.isCancelled() == true || call.isCanceled()) {
+                    throw LlmCancelledException("HTTP call cancelled", e)
+                }
                 if (attempt < maxAttempts) {
                     val backoffMs = 200L + ThreadLocalRandom.current().nextLong(150L)
                     logger.warn(
                         "$providerTag transient IO error (${e.message}) on attempt $attempt/$maxAttempts, retrying in ${backoffMs}ms"
                     )
-                    sleepQuietly(backoffMs)
+                    sleepWithCancellation(backoffMs, cancellation)
                 } else {
                     throw e
                 }
+            } finally {
+                cancellation?.unregister(call)
             }
         }
     }
@@ -437,7 +654,11 @@ object LlmTranslationSupport {
         return 250L + ThreadLocalRandom.current().nextLong(200L)
     }
 
-    private fun sleepQuietly(ms: Long) {
+    private fun sleepWithCancellation(ms: Long, cancellation: ReaderCancellationToken?) {
+        if (cancellation != null) {
+            cancellation.sleepCancellable(ms)
+            return
+        }
         try {
             Thread.sleep(ms)
         } catch (ie: InterruptedException) {
@@ -447,7 +668,7 @@ object LlmTranslationSupport {
     }
 
     /**
-     * Strip leading UTF-8 BOM, non-breaking spaces, and leaked <think>...</think> blocks.
+     * Strip leading UTF-8 BOM, non-breaking spaces, and leaked `<think>...</think>` blocks.
      */
     fun stripBomAndThinkingBlocks(raw: String): String {
         var text = raw.removePrefix("\uFEFF").replace("\u00A0", " ")
@@ -544,36 +765,37 @@ object LlmTranslationSupport {
 
     /**
      * Normalize raw LLM JSON output:
-     * 1. Strip BOM, <think> blocks, and Markdown fences (or extract embedded JSON);
-     * 2. Unwrap double-wrapped [{"translations":[...]}] safely without corrupting items containing the word "translations";
-     * 3. Wrap top-level item arrays [{"id":1,"text":"..."}] into {"translations":[...]}.
+     * 1. Strip BOM, `<think>` blocks, and Markdown fences (or extract embedded JSON);
+     * 2. Unwrap double-wrapped `[{"<expectedArrayKey>":[...]}]` safely;
+     * 3. Wrap top-level bare item arrays `[...]` into `{"<expectedArrayKey>":[...]}` (preserving `names` vs `translations`).
      */
-    fun normalizeLlmJsonText(raw: String): String {
+    fun normalizeLlmJsonText(raw: String, expectedArrayKey: String = "translations"): String {
         val stripped = extractValidEmbeddedJsonOrSelf(stripMarkdownCodeFence(raw))
         if (!stripped.startsWith("[") || !stripped.endsWith("]")) {
             return stripped
         }
         val inner = stripped.substring(1, stripped.length - 1)
         if (inner.isBlank()) {
-            return stripped
+            return "{\"$expectedArrayKey\":[]}"
         }
 
         try {
             val parsedList = lenientMapper.readValue(stripped, List::class.java)
             if (parsedList.size == 1) {
                 val first = parsedList[0]
-                if (first is Map<*, *> && first.containsKey("translations")) {
+                if (first is Map<*, *> && (first.containsKey(expectedArrayKey) || first.containsKey("translations") || first.containsKey("names"))) {
                     return strictMapper.writeValueAsString(first)
                 }
             }
         } catch (_: Exception) {
-            val match = DOUBLE_WRAPPED_OBJECT_ARRAY_REGEX.matchEntire(stripped)
+            val doubleWrappedRegex = Regex("^\\[\\s*(\\{\\s*\"${Regex.escape(expectedArrayKey)}\"\\s*:[\\s\\S]*\\})\\s*\\]$")
+            val match = doubleWrappedRegex.matchEntire(stripped)
             if (match != null) {
                 return match.groupValues[1].trim()
             }
         }
 
-        return "{\"translations\":$stripped}"
+        return "{\"$expectedArrayKey\":$stripped}"
     }
 
     /**
@@ -590,46 +812,41 @@ object LlmTranslationSupport {
     }
 
     /**
-     * Parse an OpenAI Chat Completions compatible JSON payload into normalized JSON text.
+     * Parse an OpenAI Chat Completions compatible JSON payload into [LlmJsonChatResult].
      */
-    fun parseChatCompletionsContent(
+    fun parseChatCompletionsResult(
         rawBody: String,
         providerName: String,
         modelName: String,
         logger: Logger,
-        usedAssistantBracePrefill: Boolean = false
-    ): String {
+        usedAssistantBracePrefill: Boolean = false,
+        expectedArrayKey: String = "translations"
+    ): LlmJsonChatResult {
         val map = try {
             gson.fromJson(rawBody, Map::class.java)
         } catch (_: Exception) {
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName returned non-JSON payload, model:$modelName")
-                .asRuntimeException()
-        } ?: throw Status.UNAVAILABLE
-            .withDescription("$providerName returned empty payload, model:$modelName")
-            .asRuntimeException()
+            throw LlmTransientException("$providerName returned non-JSON payload, model:$modelName")
+        } ?: throw LlmTransientException("$providerName returned empty payload, model:$modelName")
 
         val choices = map["choices"] as? List<*>
         if (choices.isNullOrEmpty()) {
             val errDetail = extractConciseErrorMessage(rawBody)
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName returned empty choices, model:$modelName, detail:$errDetail")
-                .asRuntimeException()
+            throw LlmTransientException("$providerName returned empty choices, model:$modelName, detail:$errDetail")
         }
 
         val firstChoice = choices.firstOrNull() as? Map<*, *>
-            ?: throw Status.UNAVAILABLE
-                .withDescription("$providerName returned invalid choice, model:$modelName")
-                .asRuntimeException()
+            ?: throw LlmTransientException("$providerName returned invalid choice, model:$modelName")
 
         val finishReason = firstChoice["finish_reason"]?.toString()
         if (isContentFilterFinishReason(finishReason)) {
             logger.warn("$providerName response blocked by finish_reason:$finishReason, model:$modelName")
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName content filtered ($finishReason), model:$modelName")
-                .asRuntimeException()
+            throw LlmContentFilteredException(
+                "$providerName content filtered ($finishReason), model:$modelName",
+                providerName
+            )
         }
-        if (finishReason == "length" || finishReason == "max_tokens") {
+        val truncated = finishReason == "length" || finishReason == "max_tokens"
+        if (truncated) {
             logger.warn("$providerName response truncated by finish_reason:$finishReason, model:$modelName")
         }
 
@@ -637,9 +854,10 @@ object LlmTranslationSupport {
         val refusal = message?.get("refusal")?.toString()?.takeIf { it.isNotBlank() }
         if (refusal != null) {
             logger.warn("$providerName response refused: $refusal, model:$modelName")
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName response refused, model:$modelName")
-                .asRuntimeException()
+            throw LlmContentFilteredException(
+                "$providerName response refused, model:$modelName",
+                providerName
+            )
         }
 
         val rawContent = extractMessageContentText(message?.get("content"))
@@ -648,48 +866,74 @@ object LlmTranslationSupport {
             content = "{$content"
         }
         if (content.isBlank()) {
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName returned empty content (finish_reason=$finishReason), model:$modelName")
-                .asRuntimeException()
+            throw LlmTransientException(
+                "$providerName returned empty content (finish_reason=$finishReason), model:$modelName"
+            )
         }
-        return normalizeLlmJsonText(content)
+        return LlmJsonChatResult(
+            normalizedJson = normalizeLlmJsonText(content, expectedArrayKey),
+            truncated = truncated
+        )
     }
 
     /**
-     * Parse an OpenAI Responses API (/v1/responses) JSON payload into normalized JSON text.
+     * Backward-compatible string helper delegating to [parseChatCompletionsResult].
      */
-    fun parseOpenAiResponsesContent(
+    fun parseChatCompletionsContent(
         rawBody: String,
         providerName: String,
         modelName: String,
-        logger: Logger
+        logger: Logger,
+        usedAssistantBracePrefill: Boolean = false
     ): String {
+        return try {
+            parseChatCompletionsResult(rawBody, providerName, modelName, logger, usedAssistantBracePrefill).normalizedJson
+        } catch (e: LlmChatException) {
+            throw e.toStatusRuntimeException()
+        }
+    }
+
+    /**
+     * Parse an OpenAI Responses API (/v1/responses) JSON payload into [LlmJsonChatResult].
+     */
+    fun parseOpenAiResponsesResult(
+        rawBody: String,
+        providerName: String,
+        modelName: String,
+        logger: Logger,
+        expectedArrayKey: String = "translations"
+    ): LlmJsonChatResult {
         val map = try {
             gson.fromJson(rawBody, Map::class.java)
         } catch (_: Exception) {
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName Responses API returned non-JSON payload, model:$modelName")
-                .asRuntimeException()
-        } ?: throw Status.UNAVAILABLE
-            .withDescription("$providerName Responses API returned empty payload, model:$modelName")
-            .asRuntimeException()
+            throw LlmTransientException("$providerName Responses API returned non-JSON payload, model:$modelName")
+        } ?: throw LlmTransientException("$providerName Responses API returned empty payload, model:$modelName")
 
         if (map["error"] != null) {
             val errDetail = extractConciseErrorMessage(rawBody)
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName Responses API error, model:$modelName, detail:$errDetail")
-                .asRuntimeException()
+            if (isContentFilterError(400, rawBody)) {
+                throw LlmContentFilteredException(
+                    "$providerName Responses API content filtered, model:$modelName, detail:$errDetail",
+                    providerName
+                )
+            }
+            throw LlmTransientException("$providerName Responses API error, model:$modelName, detail:$errDetail")
         }
 
         val status = map["status"]?.toString()
         val incompleteDetails = map["incomplete_details"] as? Map<*, *>
         val incompleteReason = incompleteDetails?.get("reason")?.toString()
+        var truncated = false
         if (status == "incomplete") {
             if (isContentFilterFinishReason(incompleteReason)) {
                 logger.warn("$providerName Responses API blocked by content filter: $incompleteReason, model:$modelName")
-                throw Status.UNAVAILABLE
-                    .withDescription("$providerName content filtered ($incompleteReason), model:$modelName")
-                    .asRuntimeException()
+                throw LlmContentFilteredException(
+                    "$providerName content filtered ($incompleteReason), model:$modelName",
+                    providerName
+                )
+            }
+            if (incompleteReason == "max_output_tokens" || incompleteReason == "length") {
+                truncated = true
             }
             logger.warn("$providerName Responses API incomplete, reason:$incompleteReason, model:$modelName")
         }
@@ -702,9 +946,10 @@ object LlmTranslationSupport {
         if (refusalPart != null) {
             val reason = refusalPart["refusal"]?.toString() ?: "refusal"
             logger.warn("$providerName Responses API refused: $reason, model:$modelName")
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName response refused, model:$modelName")
-                .asRuntimeException()
+            throw LlmContentFilteredException(
+                "$providerName response refused, model:$modelName",
+                providerName
+            )
         }
 
         val rawText = parts
@@ -713,11 +958,30 @@ object LlmTranslationSupport {
 
         val content = stripMarkdownCodeFence(rawText)
         if (content.isBlank()) {
-            throw Status.UNAVAILABLE
-                .withDescription("$providerName Responses API returned empty content (status=$status), model:$modelName")
-                .asRuntimeException()
+            throw LlmTransientException(
+                "$providerName Responses API returned empty content (status=$status), model:$modelName"
+            )
         }
-        return normalizeLlmJsonText(content)
+        return LlmJsonChatResult(
+            normalizedJson = normalizeLlmJsonText(content, expectedArrayKey),
+            truncated = truncated
+        )
+    }
+
+    /**
+     * Backward-compatible string helper delegating to [parseOpenAiResponsesResult].
+     */
+    fun parseOpenAiResponsesContent(
+        rawBody: String,
+        providerName: String,
+        modelName: String,
+        logger: Logger
+    ): String {
+        return try {
+            parseOpenAiResponsesResult(rawBody, providerName, modelName, logger).normalizedJson
+        } catch (e: LlmChatException) {
+            throw e.toStatusRuntimeException()
+        }
     }
 
     /**

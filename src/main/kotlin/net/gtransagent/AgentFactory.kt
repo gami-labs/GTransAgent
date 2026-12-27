@@ -225,11 +225,15 @@ object AgentFactory {
 
     fun destroy() {
         try {
-            logger.info("destroy translators")
-            translatorWithEngineKeyMap.forEach { (_, translator) ->
+            logger.info("destroy translators and reader coordinators")
+            net.gtransagent.reader.ChapterTransCoordinator.shared.shutdown()
+            net.gtransagent.reader.ReaderLiveCoordinator.shared.shutdown()
+            translatorWithEngineKeyMap.values.distinct().forEach { translator ->
                 translator.destroy()
             }
             translatorWithEngineKeyMap.clear()
+            translateEngineMap.clear()
+            engineCodeAndTranslatorCodeMap.clear()
         } catch (e: Exception) {
             logger.error("destroy error: ${e.message}", e)
         }

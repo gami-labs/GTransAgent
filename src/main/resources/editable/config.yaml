@@ -65,3 +65,15 @@ translatorDefines:
     classFile: net.gtransagent.translator.XAITranslator
   - translatorCode: MiMo
     classFile: net.gtransagent.translator.MiMoTranslator
+
+# Optional configuration for Gaminik Reader (Browse & Translate / Translate Before Reading)
+reader:
+  liveEnhanceEnabled: true        # Enable chapter name consistency & cross-batch context in Browse & Translate
+  liveContextTokens: 120          # Max preceding chapter source tokens attached to each LLM batch
+  liveReportNamesEnabled: true    # Ask cloud/API batch LLMs to report new character names inline
+  chapterTransEnabled: true       # Enable translateChapter RPC (Translate Before Reading)
+  maxConcurrentChapters: 1        # Max whole-chapter translation tasks running concurrently
+  llmChapterAnalyzeNames: true    # Extract character names before whole-chapter LLM translation
+  llmChapterBatchSize: 30         # Segments per JSON batch for cloud/API LLMs
+  llmChapterPartTokens: 10000     # Max reference source tokens per chapter part for cloud/API LLMs
+  nmtChapterBatchSize: 25         # Segments per batch for NMT and experimental translators

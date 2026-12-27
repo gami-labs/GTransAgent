@@ -16,6 +16,9 @@ service GTransAgentService {
 
   // Translate
   rpc translate (TranslateRequest) returns (stream TranslateResponse);
+
+  // Whole-chapter streaming translation for Reader "Translate Before Reading"
+  rpc translateChapter (ChapterTranslateRequest) returns (stream ChapterTranslateResponse);
 }
 
 // heartbeat ping message
@@ -42,14 +45,17 @@ message AgentInfoRequest {
 message TranslateEngine {
   string code = 1; // engine code, e.g. "gemma-3-4b"
   string name = 2; // engine name, e.g. "Gemma 3 4B"
+  bool supportsChapterTrans = 3; // true when translateChapter is enabled for this engine
 }
 
 // agent info response message
 message AgentInfoResponse {
   int64 agentVersionNumber = 1; // agent version number, e.g. 1000001
   string agentVersion = 2;  // agent version, e.g. "1.0"
-  repeated TranslateEngine engines = 3; //agent support engines, e.g. "gemma-3-4b"
+  repeated TranslateEngine engines = 3; // agent support engines, e.g. "gemma-3-4b"
   bool keyVerificationResult = 4;
+  bool supportsReaderEnhancement = 5; // true when Browse & Translate chapter context/name enhancement is supported
+  bool supportsChapterTrans = 6;      // true when translateChapter RPC is supported
 }
 
 // glossary words message
@@ -58,17 +64,40 @@ message Glossary {
   string targetWords = 2; // target words, e.g. "你好"
 }
 
+// Source type of a reader segment
+enum SegmentSource {
+  SEGMENT_UNKNOWN = 0;
+  SEGMENT_TEXT = 1;  // Web page DOM text unit
+  SEGMENT_IMAGE = 2; // OCR text recognized from a comic/manga image
+}
+
+// Reading order position of a segment within the page
+message SegmentPosition {
+  SegmentSource source = 1;
+  double order = 2; // Unified DOM order key; <= 0 means translate only without recording into chapter buffer
+  int32 sub = 3;    // Intra-image reading order index (0 for web text)
+}
+
 // translate item message
 message InputItem {
   int32 id = 1; // item id
   string input = 2; // input string
-  repeated  Glossary glossaryList = 3;
+  repeated Glossary glossaryList = 3;
   bool glossaryIgnoreCase = 4;
+  SegmentPosition position = 5; // Encrypted inside TranslateRequest.inputDataList together with LangItem
 }
 
 message LangItem {
   string inputLang = 1; // input language, e.g. en, zh_Hans
   repeated InputItem inputItemList = 2;
+}
+
+// Chapter identity and page metadata (serialized and encrypted before transport)
+message ReaderChapterScope {
+  string siteHost = 1;     // Lowercase host, e.g. "www.bomtoon.com"
+  string chapterId = 2;    // Normalized chapter identifier computed by client site rules
+  string title = 3;        // Page title (for genre/work context, sanitized to <= 80 chars)
+  int64 orderSession = 4;  // Page DOM numbering session timestamp (ms); > current clears old source buffer
 }
 
 // translate request message
@@ -83,6 +112,7 @@ message TranslateRequest {
   bool isSourceLanguageUserSetToAuto = 7; // true if user selects "auto" as the source language
   repeated string previousTranslationInputs = 8; // previous translation inputs, encrypted, needed when using as context, may be empty
   string customPrompt = 9; // custom prompt content, encrypted, may be empty
+  string encryptedReaderScope = 10; // Optional: encrypted ReaderChapterScope for Reader requests
 }
 
 message ResultItem {
@@ -93,6 +123,93 @@ message ResultItem {
 // translate response message, stream
 message TranslateResponse {
   string requestId = 1; // request id
-  repeated string outputDataList = 2; //encrypted
-  bool  isAllItemTransFinished = 3;   // is all item translated
+  repeated string outputDataList = 2; // encrypted
+  bool isAllItemTransFinished = 3;    // is all item translated
+}
+
+// ==================== Whole-Chapter Translation (Translate Before Reading) ====================
+
+message ChapterBlockItem {
+  int32 id = 1;                    // Unique segment ID within the request, echoed in ChapterResultItem.itemId
+  string text = 2;                 // Recognized or extracted source text
+  string inputLang = 3;            // Optional per-block language; falls back to ChapterTranslateRequest.sourceLang
+  repeated Glossary glossaryList = 4;
+  bool glossaryIgnoreCase = 5;
+}
+
+message ChapterPageItem {
+  int32 index = 1;                      // Zero-based page index, echoed in ChapterFinished.failedPages
+  repeated ChapterBlockItem blocks = 2; // Ordered by reading order on client
+}
+
+// Plaintext structure encrypted as a single blob into ChapterTranslateRequest.encryptedPayload
+message ChapterTranslatePayload {
+  ReaderChapterScope scope = 1;
+  string customPrompt = 2;         // Optional user custom prompt plaintext
+  repeated ChapterPageItem pages = 3;
+}
+
+message ChapterTranslateRequest {
+  string requestId = 1;
+  string engineCode = 2;
+  string sourceLang = 3;
+  string targetLang = 4;
+  bool isSourceLanguageUserSetToAuto = 5;
+  string encryptedPayload = 6;     // Encrypted ChapterTranslatePayload
+}
+
+enum ChapterPhase {
+  CHAPTER_PHASE_UNKNOWN = 0;
+  CHAPTER_PHASE_QUEUED = 1;
+  CHAPTER_PHASE_ANALYZING = 2;
+  CHAPTER_PHASE_TRANSLATING = 3;
+}
+
+enum ChapterSegmentStatus {
+  CHAPTER_SEGMENT_OK = 0;       // Normal translation
+  CHAPTER_SEGMENT_FAILED = 1;   // Failed; owning page is added to failedPages
+  CHAPTER_SEGMENT_DEGRADED = 2; // Degraded (commentary/leak); displayed on client but not cached
+  CHAPTER_SEGMENT_SKIPPED = 3;  // Noise/symbol skipped; targetString echoes source, not rendered on image
+}
+
+enum ChapterRejectReason {
+  CHAPTER_REJECT_UNKNOWN = 0;
+  CHAPTER_REJECT_ENGINE_UNSUPPORTED = 1;
+  CHAPTER_REJECT_TOO_LARGE = 2;
+  CHAPTER_REJECT_BUSY = 3;
+}
+
+message ChapterProgress {
+  ChapterPhase phase = 1;
+  int32 done = 2;
+  int32 total = 3;
+}
+
+message ChapterResultItem {
+  int32 itemId = 1;
+  string targetString = 2;
+  ChapterSegmentStatus status = 3;
+}
+
+message ChapterResultBatch {
+  repeated ChapterResultItem items = 1;
+}
+
+message ChapterFinished {
+  repeated int32 failedPages = 1;
+}
+
+message ChapterRejected {
+  ChapterRejectReason reason = 1;
+  string message = 2; // Concise English diagnostic message (<= 200 chars)
+}
+
+message ChapterTranslateResponse {
+  string requestId = 1;
+  oneof payload {
+    ChapterProgress progress = 2;
+    string encryptedResults = 3; // Encrypted ChapterResultBatch
+    ChapterFinished finished = 4;
+    ChapterRejected rejected = 5;
+  }
 }

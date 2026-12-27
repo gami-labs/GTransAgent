@@ -1,6 +1,10 @@
 package net.gtransagent.core
 
+import com.google.protobuf.InvalidProtocolBufferException
+import net.gtransagent.grpc.ChapterResultBatch
+import net.gtransagent.grpc.ChapterTranslatePayload
 import net.gtransagent.grpc.LangItem
+import net.gtransagent.grpc.ReaderChapterScope
 import net.gtransagent.grpc.ResultItem
 import org.apache.commons.codec.binary.Base64
 import org.slf4j.Logger
@@ -12,16 +16,29 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Convert the data between TransItem and ResultItem
+ * Thrown when payload decryption fails due to mismatched security key or corrupted ciphertext.
+ */
+class PayloadDecryptionException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/**
+ * Thrown when a decrypted payload cannot be parsed as a valid Protobuf message.
+ */
+class PayloadParseException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/**
+ * Convert and encrypt/decrypt Protobuf transport structures between client and GTransAgent.
  */
 object TransDataConverter {
     private val logger: Logger = LoggerFactory.getLogger(this::class.java)
 
     private const val AES_MODE = "AES/CBC/PKCS5Padding"
-    private const val IV_SIZE = 16  // AES块大小固定为16字节
-    private const val KEY_SIZE = 16  // AES-128密钥长度
+    private const val IV_SIZE = 16
+    private const val KEY_SIZE = 16
 
-    // 加密格式：[IV(16字节)] + [密文]
+    /** Hard upper bound (2 MiB Base64 chars) on ChapterTranslateRequest.encryptedPayload to stay within gRPC 4 MiB frames. */
+    const val MAX_ENCRYPTED_CHAPTER_PAYLOAD_CHARS = 2 * 1024 * 1024
+
+    // Wire format: [16-byte IV] + [ciphertext]
     private fun encrypt(plaintext: ByteArray, keyStr: String): ByteArray {
         try {
             val key: ByteArray = keyStr.toByteArray(StandardCharsets.UTF_8)
@@ -39,7 +56,7 @@ object TransDataConverter {
         }
     }
 
-    // 解密格式：[IV(16字节)] + [密文]
+    // Wire format: [16-byte IV] + [ciphertext]
     private fun decrypt(encryptedData: ByteArray, keyStr: String): ByteArray {
         try {
             val key: ByteArray = keyStr.toByteArray(StandardCharsets.UTF_8)
@@ -65,10 +82,9 @@ object TransDataConverter {
 
     private fun validateKey(key: ByteArray) {
         require(key.size == KEY_SIZE) {
-            "Invalid AES-128 key length: ${key.size} bytes (required: 16 bytes)"
+            "Invalid key length: ${key.size} bytes (required: 16 bytes)"
         }
     }
-
 
     fun encryptResultData(items: List<ResultItem>): List<String> {
         return items.map {
@@ -113,6 +129,60 @@ object TransDataConverter {
             } else {
                 ResultItem.getDefaultInstance()
             }
+        }
+    }
+
+    fun encryptReaderScope(scope: ReaderChapterScope): String {
+        return encryptData(scope.toByteArray())
+    }
+
+    @Throws(PayloadDecryptionException::class, PayloadParseException::class)
+    fun decryptReaderScope(encrypted: String): ReaderChapterScope {
+        val plainBytes = try {
+            decryptData(encrypted)
+        } catch (e: Exception) {
+            throw PayloadDecryptionException("Failed to decrypt ReaderChapterScope", e)
+        }
+        return try {
+            ReaderChapterScope.parseFrom(plainBytes)
+        } catch (e: InvalidProtocolBufferException) {
+            throw PayloadParseException("Failed to parse ReaderChapterScope", e)
+        }
+    }
+
+    fun encryptChapterPayload(payload: ChapterTranslatePayload): String {
+        return encryptData(payload.toByteArray())
+    }
+
+    @Throws(PayloadDecryptionException::class, PayloadParseException::class)
+    fun decryptChapterPayload(encrypted: String): ChapterTranslatePayload {
+        val plainBytes = try {
+            decryptData(encrypted)
+        } catch (e: Exception) {
+            throw PayloadDecryptionException("Failed to decrypt ChapterTranslatePayload", e)
+        }
+        return try {
+            ChapterTranslatePayload.parseFrom(plainBytes)
+        } catch (e: InvalidProtocolBufferException) {
+            throw PayloadParseException("Failed to parse ChapterTranslatePayload", e)
+        }
+    }
+
+    fun encryptChapterResultBatch(batch: ChapterResultBatch): String {
+        return encryptData(batch.toByteArray())
+    }
+
+    @Throws(PayloadDecryptionException::class, PayloadParseException::class)
+    fun decryptChapterResultBatch(encrypted: String): ChapterResultBatch {
+        val plainBytes = try {
+            decryptData(encrypted)
+        } catch (e: Exception) {
+            throw PayloadDecryptionException("Failed to decrypt ChapterResultBatch", e)
+        }
+        return try {
+            ChapterResultBatch.parseFrom(plainBytes)
+        } catch (e: InvalidProtocolBufferException) {
+            throw PayloadParseException("Failed to parse ChapterResultBatch", e)
         }
     }
 }

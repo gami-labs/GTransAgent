@@ -5,21 +5,31 @@ import net.gtransagent.core.PublicConfig
 import net.gtransagent.internal.CommonUtils
 import net.gtransagent.internal.LangCodes
 import net.gtransagent.translator.base.LanguageGroupedTranslator
+import net.gtransagent.translator.support.IBatchLlmTranslator
 import net.gtransagent.translator.support.JsonFormatMode
+import net.gtransagent.translator.support.LlmChatException
+import net.gtransagent.translator.support.LlmContentFilteredException
+import net.gtransagent.translator.support.LlmJsonChatResult
+import net.gtransagent.translator.support.LlmJsonSchemaType
 import net.gtransagent.translator.support.LlmTranslationSupport
+import net.gtransagent.translator.support.LlmTransientException
+import net.gtransagent.translator.support.ReaderCancellationToken
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
+import java.io.IOException
 import java.net.URL
-import java.util.*
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Anthropic Claude Messages API translator aligned with gaminik-server ClaudeRepository:
  * - Uses top-level "system" field and explicit max_tokens = 8192;
- * - Enables native output_config.format (json_schema) on Claude 4.5 / Haiku 5.5+ with automatic fallback;
+ * - Enables native output_config.format (json_schema) across all Reader schema types with automatic fallback;
  * - Disables extended thinking by default for low latency (with automatic fallback if rejected);
- * - Extracts text blocks while skipping thinking blocks and detecting refusal/content filtering.
+ * - Supports optional ephemeral prompt caching on shared whole-chapter Part reference prefixes;
+ * - Extracts text blocks while skipping thinking blocks and classifying refusal/content filtering.
  */
-class AnthropicTranslator : LanguageGroupedTranslator() {
+class AnthropicTranslator : LanguageGroupedTranslator(), IBatchLlmTranslator {
     private val logger: Logger = LoggerFactory.getLogger(this::class.java)
 
     val DEFAULT_SYSTEM_PROMPTS = """
@@ -60,6 +70,7 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
         const val NAME = "Anthropic"
         private const val ANTHROPIC_VERSION = "2023-06-01"
         private const val JSON_MAX_TOKENS = 8192
+        private val rejectedCacheControl = ConcurrentHashMap.newKeySet<String>()
     }
 
     private var url: String = "https://api.anthropic.com/v1/messages"
@@ -78,6 +89,10 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
     override fun isSupported(targetLanguage: String): Boolean = true
 
     override fun getSupportedEngines(): List<PublicConfig.TranslateEngine> = supportedEngines
+
+    override fun getCustomSystemPromptOrNull(): String? {
+        return if (LlmTranslationSupport.isBuiltInBatchSystemPrompt(systemPrompts)) null else systemPrompts
+    }
 
     override fun init(configs: Map<*, *>): Boolean {
         supportedEngines.clear()
@@ -181,6 +196,177 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
         }
     }
 
+    override fun sendJsonChat(
+        engineCode: String,
+        systemPrompt: String,
+        userPrompt: String,
+        schemaType: LlmJsonSchemaType,
+        cancellation: ReaderCancellationToken?,
+        minMaxTokens: Int?,
+        cacheableUserPrefix: String?
+    ): LlmJsonChatResult {
+        val modelName = engineAndModelMap[engineCode]
+        if (modelName.isNullOrBlank()) {
+            logger.error("AnthropicTranslator model not found for engineCode: $engineCode")
+            throw Status.INVALID_ARGUMENT
+                .withDescription("AnthropicTranslator model not found for engineCode:$engineCode")
+                .asRuntimeException()
+        }
+
+        val jsonCapabilityKey = "$NAME|$url|$modelName|$schemaType"
+        val baseCapabilityKey = "$NAME|$url|$modelName"
+        val modeChain = supportedJsonModes(modelName)
+        var currentJsonMode = LlmTranslationSupport.resolveActiveJsonMode(jsonCapabilityKey, modeChain)
+        var skipThinking = LlmTranslationSupport.isThinkingParamRejected(baseCapabilityKey)
+        var skipCacheControl = baseCapabilityKey in rejectedCacheControl
+        val isLegacyClaude3 = modelName.lowercase(Locale.ROOT).startsWith("claude-3")
+        val effectiveMaxTokens = maxOf(JSON_MAX_TOKENS, minMaxTokens ?: JSON_MAX_TOKENS)
+
+        val headers = linkedMapOf(
+            "x-api-key" to apiKey,
+            "anthropic-version" to ANTHROPIC_VERSION,
+            "content-type" to "application/json"
+        )
+
+        try {
+            for (negotiationStep in 0..3) {
+                cancellation?.throwIfCancelled()
+
+                val userMessageContent: Any = if (!cacheableUserPrefix.isNullOrBlank()) {
+                    if (!skipCacheControl) {
+                        listOf(
+                            linkedMapOf(
+                                "type" to "text",
+                                "text" to cacheableUserPrefix,
+                                "cache_control" to mapOf("type" to "ephemeral")
+                            ),
+                            linkedMapOf(
+                                "type" to "text",
+                                "text" to userPrompt
+                            )
+                        )
+                    } else {
+                        "$cacheableUserPrefix\n\n$userPrompt"
+                    }
+                } else {
+                    userPrompt
+                }
+
+                val requestMap = linkedMapOf<String, Any>(
+                    "model" to modelName,
+                    "max_tokens" to effectiveMaxTokens,
+                    "system" to systemPrompt,
+                    "messages" to listOf(mapOf("role" to "user", "content" to userMessageContent))
+                )
+                if (!skipThinking && !isLegacyClaude3 && enableThinking != true) {
+                    requestMap["thinking"] = mapOf("type" to "disabled")
+                }
+                LlmTranslationSupport.buildAnthropicOutputConfig(currentJsonMode, schemaType)?.let {
+                    requestMap["output_config"] = it
+                }
+
+                val payloadJson = LlmTranslationSupport.payloadGson.toJson(requestMap)
+                logger.info(
+                    "AnthropicTranslator sendJsonChat begin, url: $url, model: $modelName, schema: $schemaType, mode: $currentJsonMode, engine: $engineCode"
+                )
+                logger.debug("AnthropicTranslator payload: $payloadJson")
+
+                val httpResult = LlmTranslationSupport.executePostWithRetry(
+                    client = client,
+                    url = url,
+                    headers = headers,
+                    payloadJson = payloadJson,
+                    logger = logger,
+                    providerTag = "AnthropicTranslator",
+                    secretToRedact = apiKey,
+                    maxTransientRetries = 1,
+                    cancellation = cancellation
+                )
+
+                if (httpResult.isSuccessful) {
+                    val map = try {
+                        LlmTranslationSupport.gson.fromJson(httpResult.body, Map::class.java)
+                    } catch (_: Exception) {
+                        throw LlmTransientException("AnthropicTranslator returned non-JSON payload, model:$modelName")
+                    } ?: throw LlmTransientException("AnthropicTranslator returned empty JSON, model:$modelName")
+
+                    val stopReason = map["stop_reason"]?.toString()
+                    if (LlmTranslationSupport.isContentFilterFinishReason(stopReason)) {
+                        throw LlmContentFilteredException(
+                            "AnthropicTranslator content filtered ($stopReason), model:$modelName",
+                            "AnthropicTranslator"
+                        )
+                    }
+                    val truncated = stopReason == "max_tokens" || stopReason == "length"
+                    if (truncated) {
+                        logger.warn("AnthropicTranslator response truncated by stop_reason:$stopReason, model:$modelName")
+                    }
+
+                    val blocks = (map["content"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
+                    val rawText = blocks
+                        .filter { it["type"] == "text" }
+                        .joinToString("") { it["text"]?.toString().orEmpty() }
+
+                    val normalizedContent = LlmTranslationSupport.normalizeLlmJsonText(rawText, schemaType.expectedArrayKey)
+                    if (normalizedContent.isBlank()) {
+                        throw LlmTransientException(
+                            "AnthropicTranslator returned empty content (stop_reason=$stopReason), model:$modelName"
+                        )
+                    }
+
+                    logger.info(
+                        "AnthropicTranslator sendJsonChat end, time: ${httpResult.elapsedMs} ms, schema: $schemaType, mode: $currentJsonMode, truncated: $truncated, engine: $engineCode, model: $modelName"
+                    )
+                    return LlmJsonChatResult(normalizedContent, truncated)
+                }
+
+                val code = httpResult.code
+                val errorSummary = LlmTranslationSupport.extractConciseErrorMessage(httpResult.body, apiKey)
+
+                if (LlmTranslationSupport.isContentFilterError(code, httpResult.body)) {
+                    logger.warn("AnthropicTranslator content filtered, model:$modelName, code:$code, error:$errorSummary")
+                    throw LlmTranslationSupport.classifyHttpFailure(code, httpResult.body, "AnthropicTranslator", modelName, apiKey)
+                }
+
+                if (!cacheableUserPrefix.isNullOrBlank() && !skipCacheControl && code in setOf(400, 422) &&
+                    httpResult.body.contains("cache_control", ignoreCase = true)
+                ) {
+                    rejectedCacheControl.add(baseCapabilityKey)
+                    skipCacheControl = true
+                    logger.warn("AnthropicTranslator cache_control rejected (HTTP $code) for $modelName, retrying without cache_control")
+                    continue
+                }
+
+                if (LlmTranslationSupport.isUnsupportedFormatError(code, httpResult.body)) {
+                    val downgraded = LlmTranslationSupport.downgradeJsonMode(jsonCapabilityKey, currentJsonMode, modeChain)
+                    if (downgraded != null) {
+                        logger.warn("AnthropicTranslator output_config unsupported (HTTP $code) for $modelName, downgrading to $downgraded, err:$errorSummary")
+                        currentJsonMode = downgraded
+                        continue
+                    }
+                }
+
+                if (!skipThinking && LlmTranslationSupport.isUnsupportedThinkingError(code, httpResult.body)) {
+                    LlmTranslationSupport.markThinkingParamRejected(baseCapabilityKey)
+                    skipThinking = true
+                    logger.warn("AnthropicTranslator thinking param rejected (HTTP $code) for $modelName, retrying without thinking, err:$errorSummary")
+                    continue
+                }
+
+                logger.error("AnthropicTranslator return code invalid, engine:$engineCode, model:$modelName, code:$code, error:$errorSummary")
+                throw LlmTranslationSupport.classifyHttpFailure(code, httpResult.body, "AnthropicTranslator", modelName, apiKey)
+            }
+
+            val exhaustedDesc = "AnthropicTranslator capability negotiation exhausted, model:$modelName"
+            throw LlmTransientException(exhaustedDesc, grpcStatusDescription = exhaustedDesc)
+        } catch (e: LlmChatException) {
+            throw e
+        } catch (e: IOException) {
+            val desc = "AnthropicTranslator IO failure, model:$modelName, detail:${e.message?.take(120)}"
+            throw LlmTransientException(desc, grpcStatusDescription = desc, cause = e)
+        }
+    }
+
     override fun sendRequest(
         requestId: String,
         sourceLang: String,
@@ -193,14 +379,6 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
         customPrompt: String
     ): List<String> {
         try {
-            val modelName = engineAndModelMap[engineCode]
-            if (modelName.isNullOrBlank()) {
-                logger.error("AnthropicTranslator model not found for engineCode: $engineCode")
-                throw Status.INVALID_ARGUMENT
-                    .withDescription("AnthropicTranslator model not found for engineCode:$engineCode")
-                    .asRuntimeException()
-            }
-
             val srcLangName = LangCodes.langCodeToName(sourceLang)
             val targetLangName = LangCodes.langCodeToName(targetLang)
 
@@ -219,109 +397,18 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
                 srcLangName, targetLangName, glossaryWords, glossaryIgnoreCase, inputStr
             )
 
-            val capabilityKey = "$NAME|$url|$modelName"
-            val modeChain = supportedJsonModes(modelName)
-            var currentJsonMode = LlmTranslationSupport.resolveActiveJsonMode(capabilityKey, modeChain)
-            var skipThinking = LlmTranslationSupport.isThinkingParamRejected(capabilityKey)
-            val isLegacyClaude3 = modelName.lowercase(Locale.ROOT).startsWith("claude-3")
-
-            val headers = linkedMapOf(
-                "x-api-key" to apiKey,
-                "anthropic-version" to ANTHROPIC_VERSION,
-                "content-type" to "application/json"
+            val chatRes = sendJsonChat(
+                engineCode = engineCode,
+                systemPrompt = systemContent,
+                userPrompt = promptWords,
+                schemaType = LlmJsonSchemaType.TRANSLATIONS
             )
-
-            for (negotiationStep in 0..2) {
-                val requestMap = linkedMapOf<String, Any>(
-                    "model" to modelName,
-                    "max_tokens" to JSON_MAX_TOKENS,
-                    "system" to systemContent,
-                    "messages" to listOf(mapOf("role" to "user", "content" to promptWords))
-                )
-                if (!skipThinking && !isLegacyClaude3 && enableThinking != true) {
-                    requestMap["thinking"] = mapOf("type" to "disabled")
-                }
-                LlmTranslationSupport.buildAnthropicOutputConfig(currentJsonMode)?.let {
-                    requestMap["output_config"] = it
-                }
-
-                val payloadJson = LlmTranslationSupport.payloadGson.toJson(requestMap)
-                logger.info("AnthropicTranslator translateTexts begin, url: $url, model: $modelName, mode: $currentJsonMode, payload: $payloadJson, src: $sourceLang, target: $targetLang, engine: $engineCode")
-
-                val httpResult = LlmTranslationSupport.executePostWithRetry(
-                    client = client,
-                    url = url,
-                    headers = headers,
-                    payloadJson = payloadJson,
-                    logger = logger,
-                    providerTag = "AnthropicTranslator",
-                    secretToRedact = apiKey,
-                    maxTransientRetries = 1
-                )
-
-                if (httpResult.isSuccessful) {
-                    val map = LlmTranslationSupport.gson.fromJson(httpResult.body, Map::class.java)
-                        ?: throw Status.UNAVAILABLE
-                            .withDescription("AnthropicTranslator returned empty JSON, model:$modelName")
-                            .asRuntimeException()
-
-                    val stopReason = map["stop_reason"]?.toString()
-                    if (LlmTranslationSupport.isContentFilterFinishReason(stopReason)) {
-                        throw Status.UNAVAILABLE
-                            .withDescription("AnthropicTranslator content filtered ($stopReason), model:$modelName")
-                            .asRuntimeException()
-                    }
-
-                    val blocks = (map["content"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
-                    val rawText = blocks
-                        .filter { it["type"] == "text" }
-                        .joinToString("") { it["text"]?.toString().orEmpty() }
-
-                    val normalizedContent = LlmTranslationSupport.normalizeLlmJsonText(rawText)
-                    if (normalizedContent.isBlank()) {
-                        throw Status.UNAVAILABLE
-                            .withDescription("AnthropicTranslator returned empty content (stop_reason=$stopReason), model:$modelName")
-                            .asRuntimeException()
-                    }
-
-                    val results = CommonUtils.jsonStrToList(normalizedContent, inputs)
-                    logger.info("AnthropicTranslator translateTexts end, time: ${httpResult.elapsedMs} ms, mode: $currentJsonMode, result: $results, input: $inputs, src: $sourceLang, target: $targetLang, engine: $engineCode, model: $modelName")
-                    return results
-                }
-
-                val code = httpResult.code
-                val errorSummary = LlmTranslationSupport.extractConciseErrorMessage(httpResult.body, apiKey)
-
-                if (LlmTranslationSupport.isUnsupportedFormatError(code, httpResult.body)) {
-                    val downgraded = LlmTranslationSupport.downgradeJsonMode(capabilityKey, currentJsonMode, modeChain)
-                    if (downgraded != null) {
-                        logger.warn("AnthropicTranslator output_config unsupported (HTTP $code) for $modelName, downgrading to $downgraded, err:$errorSummary")
-                        currentJsonMode = downgraded
-                        continue
-                    }
-                }
-
-                if (!skipThinking && LlmTranslationSupport.isUnsupportedThinkingError(code, httpResult.body)) {
-                    LlmTranslationSupport.markThinkingParamRejected(capabilityKey)
-                    skipThinking = true
-                    logger.warn("AnthropicTranslator thinking param rejected (HTTP $code) for $modelName, retrying without thinking, err:$errorSummary")
-                    continue
-                }
-
-                logger.error("AnthropicTranslator return code invalid, engine:$engineCode, model:$modelName, code:$code, error:$errorSummary, input:$inputs")
-                val description = if (errorSummary.isNotEmpty()) {
-                    "AnthropicTranslator return code invalid, model:$modelName, code:$code, detail:$errorSummary"
-                } else {
-                    "AnthropicTranslator return code invalid, model:$modelName, code:$code"
-                }
-                throw Status.UNAVAILABLE.withDescription(description).asRuntimeException()
-            }
-
-            throw Status.UNAVAILABLE
-                .withDescription("AnthropicTranslator capability negotiation exhausted, model:$modelName")
-                .asRuntimeException()
+            return CommonUtils.jsonStrToList(chatRes.normalizedJson, inputs)
+        } catch (e: LlmChatException) {
+            logger.warn("AnthropicTranslator failure, engine:$engineCode, error:${e.message}")
+            throw e.toStatusRuntimeException()
         } catch (e: Exception) {
-            logger.warn("AnthropicTranslator failure, engine:$engineCode, input:$inputs, error:$e", e)
+            logger.warn("AnthropicTranslator failure, engine:$engineCode, error:$e", e)
             throw e
         }
     }

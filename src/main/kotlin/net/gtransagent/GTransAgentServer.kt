@@ -70,9 +70,9 @@ object GTransAgentServer {
                 } catch (ex: InterruptedException) {
                     currentThread().interrupt()
                 }
-                // Cancel any remaining RPCs. If awaitTermination() returned true above, then there are no
-                // RPCs and the server is already terminated. But it is safe to call even when terminated.
+                // Cancel any remaining RPCs and release translator/reader background pools.
                 server.shutdownNow()
+                AgentFactory.destroy()
                 // shutdownNow isn't instantaneous, so you want an additional awaitTermination() to give
                 // time to clean resources up gracefully. Normally it will return in well under a second. In
                 // this example, the server.awaitTermination() in main() provides that delay.

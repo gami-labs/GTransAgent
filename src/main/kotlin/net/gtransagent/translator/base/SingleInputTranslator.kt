@@ -10,6 +10,7 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 abstract class SingleInputTranslator : ITranslator {
     private val logger: Logger = LoggerFactory.getLogger(this::class.java)
@@ -35,33 +36,32 @@ abstract class SingleInputTranslator : ITranslator {
     }
 
     private fun defaultExecutor(): ExecutorService {
-        return Executors.newFixedThreadPool(getConcurrent())
+        return Executors.newFixedThreadPool(getConcurrent().coerceAtLeast(1))
     }
-
 
     data class TranslateContext(
         val requestId: String,
         val targetLang: String,
         val totalCount: Int,
-        @Volatile
-        var transFinished: Int = 0,
+        val transFinished: AtomicInteger = AtomicInteger(0),
         val engineCode: String,
         val isAutoTrans: Boolean,
-        val previousTranslationInputs: List<String> = emptyList(), // previous translation inputs as context
-        val customPrompt: String = "", // custom prompt content from user
+        val previousTranslationInputs: List<String> = emptyList(),
+        val customPrompt: String = "",
         val callback: (
             requestId: String, isAllItemTransFinished: Boolean, resultItems: List<ResultItem>, status: Status?
         ) -> Unit
     )
 
     inner class TranslateHandler(
-        private val translateContext: TranslateContext, private val srcLang: String, private val inputItem: InputItem
+        private val translateContext: TranslateContext,
+        private val srcLang: String,
+        private val inputItem: InputItem
     ) : Runnable {
         override fun run() {
             val requestId = translateContext.requestId
             val targetLang = translateContext.targetLang
             val engineCode = translateContext.engineCode
-            val isAutoTrans = translateContext.isAutoTrans
             val callback = translateContext.callback
 
             val itemId = inputItem.id
@@ -78,10 +78,12 @@ abstract class SingleInputTranslator : ITranslator {
                     requestId, srcLang, targetLang, inputString, engineCode, glossaryWords, glossaryIgnoreCase,
                     translateContext.previousTranslationInputs, translateContext.customPrompt
                 )
+                val finished = translateContext.transFinished.incrementAndGet()
                 callback(
-                    requestId, ++translateContext.transFinished >= translateContext.totalCount, listOf(
-                        ResultItem.newBuilder().setId(itemId).setResult(result).build()
-                    ), null
+                    requestId,
+                    finished >= translateContext.totalCount,
+                    listOf(ResultItem.newBuilder().setId(itemId).setResult(result).build()),
+                    null
                 )
             } catch (e: Exception) {
                 logger.error("${getName()} translate failed, error: $e")
@@ -90,13 +92,16 @@ abstract class SingleInputTranslator : ITranslator {
                 } else {
                     Status.INTERNAL
                 }
+                val finished = translateContext.transFinished.incrementAndGet()
                 callback(
-                    requestId, ++translateContext.transFinished >= translateContext.totalCount, emptyList(), status
+                    requestId,
+                    finished >= translateContext.totalCount,
+                    emptyList(),
+                    status
                 )
             }
         }
     }
-
 
     override fun translate(
         requestId: String,
@@ -104,10 +109,10 @@ abstract class SingleInputTranslator : ITranslator {
         engineCode: String,
         isAutoTrans: Boolean,
         langItems: List<LangItem>,
-        sourceLang: String, // source language, e.g. zh_Hans, en, when isSourceLanguageSetToAuto is true, sourceLang is set to the language automatically detected based on all input texts; otherwise, sourceLang is set to user selected language.
-        isSourceLanguageUserSetToAuto: Boolean, // true if user selects "auto" as the source language
-        previousTranslationInputs: List<String>, // previous translation inputs as context, may be empty
-        customPrompt: String, // custom prompt content from user, may be empty
+        sourceLang: String,
+        isSourceLanguageUserSetToAuto: Boolean,
+        previousTranslationInputs: List<String>,
+        customPrompt: String,
         callback: (
             requestId: String, isAllItemTransFinished: Boolean, resultItems: List<ResultItem>, status: Status?
         ) -> Unit
@@ -125,11 +130,21 @@ abstract class SingleInputTranslator : ITranslator {
         }
 
         val count = langItems.sumOf { it.inputItemListList.size }
+        if (count == 0) {
+            callback(requestId, true, emptyList(), null)
+            return
+        }
         logger.info("${getName()} translate $requestId, count: $count")
 
         val translateContext = TranslateContext(
-            requestId, targetLang, count, 0, engineCode = engineCode, isAutoTrans = isAutoTrans,
-            previousTranslationInputs = previousTranslationInputs, customPrompt = customPrompt, callback = callback
+            requestId = requestId,
+            targetLang = targetLang,
+            totalCount = count,
+            engineCode = engineCode,
+            isAutoTrans = isAutoTrans,
+            previousTranslationInputs = previousTranslationInputs,
+            customPrompt = customPrompt,
+            callback = callback
         )
 
         langItems.forEach { langItem ->
@@ -141,11 +156,6 @@ abstract class SingleInputTranslator : ITranslator {
         }
     }
 
-    /**
-     * Send translation request to the translation engine
-     * @param previousTranslationInputs previous translation inputs as context for LLM-based translators, may be empty
-     * @param customPrompt custom prompt content from user for LLM-based translators, may be empty
-     */
     @Throws(Exception::class)
     abstract fun sendRequest(
         requestId: String,
@@ -158,5 +168,4 @@ abstract class SingleInputTranslator : ITranslator {
         previousTranslationInputs: List<String> = emptyList(),
         customPrompt: String = ""
     ): String
-
 }
