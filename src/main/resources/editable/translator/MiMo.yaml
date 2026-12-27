@@ -9,13 +9,13 @@ apiKey:
 # all models can be found in the following link
 # https://mimo.mi.com/docs/zh-CN/quick-start/summary/models
 engineMapping:
-  mimo-v2.5: # engineCode
-    name: MiMo V2.5 # engineName
-    model: mimo-v2.5 # modelCode, call API
-  mimo-v2.5-pro: # engineCode
-    name: MiMo V2.5 Pro # engineName
-    model: mimo-v2.5-pro # modelCode
-# you can add more engines here
+  mimo-v2.6-flash: # engineCode
+    name: MiMo V2.6 Flash # engineName
+    model: mimo-v2.6-flash # modelCode, call API
+  mimo-v2.6-pro: # engineCode
+    name: MiMo V2.6 Pro # engineName
+    model: mimo-v2.6-pro # modelCode
+# you can add more engines here (e.g. mimo-v2.6-pro-ultraspeed)
 
 
 ##
@@ -37,7 +37,7 @@ engineMapping:
 concurrent: 3  # Number of concurrent requests
 
 # Deep-thinking switch (optional). Disabled by default for faster translation responses.
-# Set to true to enable the model's deep-thinking step. MiMo V2.5 series are hybrid-thinking
+# Set to true to enable the model's deep-thinking step. MiMo V2.6 series are hybrid-thinking
 # models controlled via the "thinking" parameter ({"type":"enabled"} / {"type":"disabled"}).
 enableThinking: false
 

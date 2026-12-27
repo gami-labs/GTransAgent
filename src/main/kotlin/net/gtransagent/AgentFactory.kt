@@ -170,7 +170,18 @@ object AgentFactory {
         }
     }
 
+    /**
+     * Resolve the translator config file path, preferring the discovered config directory
+     * so launching from a different working directory still loads matching translator configs.
+     */
     private fun getTranslatorConfigFilePath(translatorCode: String): String {
+        val resolvedDir = configPath ?: lookupConfigExistPath()
+        if (resolvedDir != null) {
+            val candidate = Paths.get(resolvedDir, Constant.TRANSLATOR_CONFIG_DIR, "$translatorCode.yaml").toFile()
+            if (candidate.exists()) {
+                return candidate.path
+            }
+        }
         return Paths.get(
             System.getProperty("user.dir"), Constant.TRANSLATOR_CONFIG_DIR, "$translatorCode.yaml"
         ).toString()

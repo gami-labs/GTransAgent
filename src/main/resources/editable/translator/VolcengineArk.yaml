@@ -6,22 +6,15 @@ url: https://ark.cn-beijing.volces.com/api/v3/chat/completions
 # or set VOLCENGINE_ARK_API_KEY in environment.
 apiKey:
 
-# all modes can find in the following link
+# all models can be found in the following link (make sure to activate the model in Ark Console first)
 # https://console.volcengine.com/ark/
 engineMapping:
-  doubao-1.5-lite: # engineCode
-    name: Doubao-1.5-lite # engineName
-    model: doubao-1-5-lite-32k-250115 # Model ID, API parameters.
-  doubao-1.5-pro: # engineCode
-    name: Doubao-1.5-pro # engineName
-    model: doubao-1-5-pro-32k-250115 # Model ID, API parameters.
-  deepseek-v3-volcengine: # engineCode
-    name: DeepSeek V3 (Volcengine) # engineName
-    model: deepseek-v3-250324 # Model ID, API parameters.
-  moonshot-v1-8k-volcengine: # engineCode
-    name: Moonshot-v1-8k (Volcengine) # engineName
-    model: moonshot-v1-8k # Model ID, API parameters.
-
+  doubao-seed-2.1-lite: # engineCode
+    name: Doubao-Seed-2.1-Lite # engineName
+    model: doubao-seed-2-1-lite-260915 # Model ID, API parameters.
+  deepseek-v4.1-flash-volcengine: # engineCode
+    name: DeepSeek-V4.1-Flash (Volcengine) # engineName
+    model: deepseek-v4-1-flash-261214 # Model ID, API parameters.
 # you can add more engines here
 
 
@@ -43,11 +36,9 @@ engineMapping:
 
 concurrent: 3  # Number of concurrent requests
 
-# Thinking-mode switch (optional). Leave it commented out to keep the provider default.
-# Set to false to disable the model's thinking step for faster responses, or true to enable it.
-# Only effective for Doubao models that support the "thinking" parameter; non-thinking models
-# (e.g. doubao-1.5-lite, deepseek-v3) do not support it.
-# enableThinking: false
+# Thinking-mode switch (optional). Disabled (false) by default to avoid multi-second deep-thinking latency
+# on Doubao-Seed and DeepSeek-V3.2 models. Set to true to enable deep thinking.
+enableThinking: false
 
 systemPrompts: |
     You are a professional translation processor. Strictly follow:

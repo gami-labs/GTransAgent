@@ -6,12 +6,12 @@ url: https://api.mistral.ai/v1/chat/completions
 apiKey:
 
 engineMapping:
+  mistral-small-2603: # engineCode
+    name: Mistral Small 2603 # engineName
+    model: mistral-small-2603 # modelCode
   mistral-small: # engineCode
-    name: Mistral Small # engineName
+    name: Mistral Small Latest # engineName
     model: mistral-small-latest # modelCode
-  ministral-8b: # engineCode
-    name: Ministral 8B # engineName
-    model: ministral-8b-latest # modelCode
 # you can add more engines here
 
 

@@ -88,15 +88,15 @@ AN --> HN[其它翻译引擎]
 | [Volcengine](./docs/translators/ApiKeyAndSecretTranslators.zh-CN.md)  (火山翻译) |Volcengine| ✓  |                                                                        |
 | [Niutrans](./docs/translators/ApiKeyAndAppIdTranslators.zh-CN.md)  (小牛翻译) |Niutrans| ✓ |                                                                        |
 | [Baidu](./docs/translators/ApiKeyAndAppIdTranslators.zh-CN.md)  (百度翻译)|Baidu| ✓  |                                                                        |
-| [OpenAI](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Gpt 4 mini, Gpt 4.1 nano ...| ✓  | 可自行添加多个模型                                                              |
-| [Gemini](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Gemini 2.0 Flash, Gemini 2.5 Pro ...| ✓  | 可自行添加多个模型                                                              |
-| [Anthropic](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Claude 3 Haiku ...| ✓  | 可自行添加多个模型                                                              |
-| [Mistral](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Mistral Small, Ministral 8B ...| ✓  | 可自行添加多个模型                                                              |
-| [AliyunBailian](./docs/translators/LLMsPlatformApi.zh-CN.md)  (阿里云百炼) |通义千问-Plus, 通义千问-Turbo ...| ✓  | 可自行添加多个模型                                                              |
-| [BigModel](./docs/translators/LLMsPlatformApi.zh-CN.md)  (智谱AI)|GLM-4-Plus, GLM-4-Flash ...| ✓  | 可自行添加多个模型                                                              |
-| [DeepSeek](./docs/translators/LLMsPlatformApi.zh-CN.md)  |DeepSeek V3| ✓  | 可自行添加多个模型                                                              |
-| [VolcengineArk](./docs/translators/LLMsPlatformApi.zh-CN.md)  (火山方舟) |Doubao-1.5-pro, DeepSeek V3 ...| ✓  | 可自行添加多个模型                                                              |
-| [xAI (Grok)](./docs/translators/LLMsPlatformApi.md) |Grok 4 Fast, Grok 3 Mini ...| ✓ | 可自行添加多个模型
+| [OpenAI](./docs/translators/LLMsPlatformApi.zh-CN.md)  |GPT-6 Luna, GPT-5.4 Nano ...| ✓  | 可自行添加多个模型                                                              |
+| [Gemini](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Gemini 3.1/3.5 Flash-Lite, Gemini Helium ...| ✓  | 可自行添加多个模型                                                              |
+| [Anthropic](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Claude Haiku 5.5 ...| ✓  | 可自行添加多个模型                                                              |
+| [Mistral](./docs/translators/LLMsPlatformApi.zh-CN.md)  |Mistral Small 2603 ...| ✓  | 可自行添加多个模型                                                              |
+| [AliyunBailian](./docs/translators/LLMsPlatformApi.zh-CN.md)  (阿里云百炼) |通义千问-3.8-Flash, 通义千问-Plus ...| ✓  | 可自行添加多个模型                                                              |
+| [BigModel](./docs/translators/LLMsPlatformApi.zh-CN.md)  (智谱AI)|GLM-5.3-FlashX, GLM-5.3-Flash ...| ✓  | 可自行添加多个模型                                                              |
+| [DeepSeek](./docs/translators/LLMsPlatformApi.zh-CN.md)  |DeepSeek Flash, DeepSeek Chat ...| ✓  | 可自行添加多个模型                                                              |
+| [VolcengineArk](./docs/translators/LLMsPlatformApi.zh-CN.md)  (火山方舟) |Doubao-Seed-2.1-Lite, DeepSeek-V4.1-Flash ...| ✓  | 可自行添加多个模型                                                              |
+| [xAI (Grok)](./docs/translators/LLMsPlatformApi.md) |Grok 4.1 Fast, Grok 3 Mini ...| ✓ | 可自行添加多个模型
 | [GoogleExperimental](./docs/translators/Experimental.zh-CN.md)  |Google| x  | △                                                                      |
 | [MicrosoftExperimental](./docs/translators/Experimental.zh-CN.md)  |Microsoft| x  | △                                                                      |
 | [TencentExperimental](./docs/translators/Experimental.zh-CN.md)  |Tencent| x  | △                                                                      |

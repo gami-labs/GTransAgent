@@ -84,15 +84,15 @@ Configure enabled **translators** before starting `GTransAgent`.
 | [Volcengine](./docs/translators/ApiKeyAndSecretTranslators.md) |Volcengine| ✓ |                                                                           |
 | [Niutrans](./docs/translators/ApiKeyAndAppIdTranslators.md) |Niutrans| ✓ |                                                                           |
 | [Baidu](./docs/translators/ApiKeyAndAppIdTranslators.md) |Baidu| ✓ |                                                                           |
-| [OpenAI](./docs/translators/LLMsPlatformApi.md) |Gpt 4 mini, Gpt 4.1 nano ...| ✓ | Supports multiple models                                                  |
-| [Gemini](./docs/translators/LLMsPlatformApi.md) |Gemini 2.0 Flash, Gemini 2.5 Pro ...| ✓ | Supports multiple models                                                  |
-| [Anthropic](./docs/translators/LLMsPlatformApi.md) |Claude 3 Haiku...| ✓ | Supports multiple models                                                  |
-| [Mistral](./docs/translators/LLMsPlatformApi.md) |Mistral Small, Ministral 8B ...| ✓ | Supports multiple models                                                  |
-| [AliyunBailian](./docs/translators/LLMsPlatformApi.md) |Qwen-Plus, Qwen-Turbo ...| ✓ | Supports multiple models                                                  |
-| [BigModel](./docs/translators/LLMsPlatformApi.md) |GLM-4-Plus, GLM-4-Flash ...| ✓ | Supports multiple models                                                  |
-| [DeepSeek](./docs/translators/LLMsPlatformApi.md) |DeepSeek V3| ✓ | Supports multiple models                                                  |
-| [VolcengineArk](./docs/translators/LLMsPlatformApi.md) |Doubao-1.5-pro, DeepSeek V3 ...| ✓ | Supports multiple models                                                  |
-| [xAI (Grok)](./docs/translators/LLMsPlatformApi.md) |Grok 4 Fast, Grok 3 Mini ...| ✓ | Supports multiple models                                                  |
+| [OpenAI](./docs/translators/LLMsPlatformApi.md) |GPT-6 Luna, GPT-5.4 Nano ...| ✓ | Supports multiple models                                                  |
+| [Gemini](./docs/translators/LLMsPlatformApi.md) |Gemini 3.1/3.5 Flash-Lite, Gemini Helium ...| ✓ | Supports multiple models                                                  |
+| [Anthropic](./docs/translators/LLMsPlatformApi.md) |Claude Haiku 5.5 ...| ✓ | Supports multiple models                                                  |
+| [Mistral](./docs/translators/LLMsPlatformApi.md) |Mistral Small 2603 ...| ✓ | Supports multiple models                                                  |
+| [AliyunBailian](./docs/translators/LLMsPlatformApi.md) |Qwen 3.8 Flash, Qwen-Plus ...| ✓ | Supports multiple models                                                  |
+| [BigModel](./docs/translators/LLMsPlatformApi.md) |GLM-5.3-FlashX, GLM-5.3-Flash ...| ✓ | Supports multiple models                                                  |
+| [DeepSeek](./docs/translators/LLMsPlatformApi.md) |DeepSeek Flash, DeepSeek Chat ...| ✓ | Supports multiple models                                                  |
+| [VolcengineArk](./docs/translators/LLMsPlatformApi.md) |Doubao-Seed-2.1-Lite, DeepSeek-V4.1-Flash ...| ✓ | Supports multiple models                                                  |
+| [xAI (Grok)](./docs/translators/LLMsPlatformApi.md) |Grok 4.1 Fast, Grok 3 Mini ...| ✓ | Supports multiple models                                                  |
 | [GoogleExperimental](./docs/translators/Experimental.md) |Google| × | △                                                                         |
 | [MicrosoftExperimental](./docs/translators/Experimental.md) |Microsoft| × | △                                                                         |
 | [TencentExperimental](./docs/translators/Experimental.md) |Tencent| × | △                                                                         |

@@ -12,6 +12,6 @@ class VolcengineArkTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("doubao-1.5-lite", "deepseek-v3-volcengine")
+        return listOf("doubao-seed-2.1-lite")
     }
 }

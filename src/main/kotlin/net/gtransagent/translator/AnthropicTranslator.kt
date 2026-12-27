@@ -1,33 +1,26 @@
 package net.gtransagent.translator
 
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
 import io.grpc.Status
 import net.gtransagent.core.PublicConfig
 import net.gtransagent.internal.CommonUtils
 import net.gtransagent.internal.LangCodes
 import net.gtransagent.translator.base.LanguageGroupedTranslator
-import okhttp3.MediaType
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
+import net.gtransagent.translator.support.JsonFormatMode
+import net.gtransagent.translator.support.LlmTranslationSupport
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.net.URL
 import java.util.*
 
 /**
- *
- * https://www.anthropic.com/claude
- *
+ * Anthropic Claude Messages API translator aligned with gaminik-server ClaudeRepository:
+ * - Uses top-level "system" field and explicit max_tokens = 8192;
+ * - Enables native output_config.format (json_schema) on Claude 4.5 / Haiku 5.5+ with automatic fallback;
+ * - Disables extended thinking by default for low latency (with automatic fallback if rejected);
+ * - Extracts text blocks while skipping thinking blocks and detecting refusal/content filtering.
  */
 class AnthropicTranslator : LanguageGroupedTranslator() {
     private val logger: Logger = LoggerFactory.getLogger(this::class.java)
-
-    private val gson = Gson()
-
-    private val disableHtmlEscapingGson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
 
     val DEFAULT_SYSTEM_PROMPTS = """
         You are a professional translation processor. Strictly follow:
@@ -65,104 +58,102 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
 
     companion object {
         const val NAME = "Anthropic"
+        private const val ANTHROPIC_VERSION = "2023-06-01"
+        private const val JSON_MAX_TOKENS = 8192
     }
 
     private var url: String = "https://api.anthropic.com/v1/messages"
     private var systemPrompts = DEFAULT_SYSTEM_PROMPTS
     private var userPrompts = DEFAULT_USER_PROMPTS
+    private var enableThinking: Boolean? = null
 
-    private var engineAndModelMap: MutableMap<String, String> = mutableMapOf()
-    private var supportedEngines: MutableList<PublicConfig.TranslateEngine> = mutableListOf()
-
+    private val engineAndModelMap: MutableMap<String, String> = mutableMapOf()
+    private val supportedEngines: MutableList<PublicConfig.TranslateEngine> = mutableListOf()
     private lateinit var apiKey: String
 
-    override fun getName(): String {
-        return NAME
-    }
+    override fun getName(): String = NAME
 
-    override fun isSupported(srcLanguage: String, targetLanguage: String): Boolean {
-        return true
-    }
+    override fun isSupported(srcLanguage: String, targetLanguage: String): Boolean = true
 
-    override fun isSupported(targetLanguage: String): Boolean {
-        return true
-    }
+    override fun isSupported(targetLanguage: String): Boolean = true
 
-    override fun getSupportedEngines(): List<PublicConfig.TranslateEngine> {
-        return supportedEngines
-    }
+    override fun getSupportedEngines(): List<PublicConfig.TranslateEngine> = supportedEngines
 
     override fun init(configs: Map<*, *>): Boolean {
-        if (configs["url"] != null && (configs["url"] as String).isNotBlank()) {
-            url = (configs["url"] as String).trim()
+        supportedEngines.clear()
+        engineAndModelMap.clear()
+
+        val configuredUrl = (configs["url"] as? String)?.trim()
+        if (!configuredUrl.isNullOrBlank()) {
+            url = configuredUrl
         }
 
         try {
             URL(url)
-        } catch (e: Exception) {
-            logger.error("ClaudeTranslator init failed, url is invalid: $url")
+        } catch (_: Exception) {
+            logger.error("AnthropicTranslator init failed, url is invalid: $url")
             return false
         }
 
-        val fileApiKey = (configs["apiKey"] as String?)
-
-        apiKey = if (fileApiKey.isNullOrBlank()) {
-            (System.getenv("ANTHROPIC_API_KEY") ?: "").trim()
-        } else {
-            fileApiKey.trim()
-        }
-
+        apiKey = LlmTranslationSupport.resolveApiKey(configs["apiKey"] as? String, "ANTHROPIC_API_KEY")
         if (apiKey.isBlank()) {
-            logger.error("ClaudeTranslator init failed, OpenAI apiKey not found. Please set apiKey in OpenAI.yaml or ANTHROPIC_API_KEY in environment.")
+            logger.error("AnthropicTranslator init failed, Anthropic apiKey not found. Please set apiKey in Anthropic.yaml or ANTHROPIC_API_KEY in environment.")
             return false
         }
 
-        mConcurrent = (configs["concurrent"] as Int?) ?: 1
-        systemPrompts = ((configs["systemPrompts"] as String?) ?: DEFAULT_SYSTEM_PROMPTS).trim()
-        userPrompts = ((configs["userPrompts"] as String?) ?: DEFAULT_USER_PROMPTS).trim()
+        mConcurrent = (configs["concurrent"] as? Int) ?: 1
+        enableThinking = configs["enableThinking"] as? Boolean
+        systemPrompts = ((configs["systemPrompts"] as? String) ?: DEFAULT_SYSTEM_PROMPTS).trim()
+        userPrompts = ((configs["userPrompts"] as? String) ?: DEFAULT_USER_PROMPTS).trim()
 
-        if (configs["engineMapping"] == null || (configs["engineMapping"] as Map<String, Map<String, String>>).isEmpty()) {
-            logger.error("ClaudeTranslator init failed, engineMapping is null or empty")
+        val rawEngineMapping = configs["engineMapping"] as? Map<*, *>
+        if (rawEngineMapping.isNullOrEmpty()) {
+            logger.error("AnthropicTranslator init failed, engineMapping is null or empty")
             return false
         }
 
         try {
-            val engineMapping = (configs["engineMapping"] as Map<String, Map<String, String>>)
-            engineMapping.forEach { (engineCode, value) ->
-                val engineName = value["name"] as String
-                val engineModel = value["model"] as String
+            rawEngineMapping.forEach { (rawCode, rawValue) ->
+                val engineCode = (rawCode as? String)?.trim().orEmpty()
+                val value = rawValue as Map<*, *>
+                val engineName = (value["name"] as? String)?.trim().orEmpty()
+                val engineModel = (value["model"] as? String)?.trim().orEmpty()
+
+                if (engineCode.isBlank() || engineName.isBlank() || engineModel.isBlank()) {
+                    logger.error("AnthropicTranslator init failed, blank engineMapping entry: code='$engineCode', name='$engineName', model='$engineModel'")
+                    return false
+                }
 
                 supportedEngines.add(PublicConfig.TranslateEngine().apply {
                     code = engineCode
                     name = engineName
                 })
-
                 engineAndModelMap[engineCode] = engineModel
             }
         } catch (e: Exception) {
-            logger.error("ClaudeTranslator init failed, engineMapping is invalid: $e")
+            logger.error("AnthropicTranslator init failed, engineMapping is invalid: $e")
             return false
         }
 
-        logger.info("ClaudeTranslator init success, url: $url, supportedEngines: $supportedEngines")
+        logger.info("AnthropicTranslator init success, url: $url, supportedEngines: $supportedEngines, engineModels: $engineAndModelMap")
         return true
     }
 
-
     private fun formatSystemPromptWords(
-        srcLangLangName: String,
-        targetLangLangName: String,
-        glossaryWords: List<Pair<String, String>>?,
+        srcLangName: String,
+        targetLangName: String,
         glossaryIgnoreCase: Boolean
     ): String {
-        return systemPrompts.replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangLangName))
-            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangLangName))
-            .replace("{{glossarySensitive}}", if (glossaryIgnoreCase) "insensitive" else "sensitive").trim()
+        return systemPrompts
+            .replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangName))
+            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangName))
+            .replace("{{glossarySensitive}}", if (glossaryIgnoreCase) "insensitive" else "sensitive")
+            .trim()
     }
 
     private fun formatPromptWords(
-        srcLangLangName: String,
-        targetLangLangName: String,
+        srcLangName: String,
+        targetLangName: String,
         glossaryWords: List<Pair<String, String>>?,
         glossaryIgnoreCase: Boolean,
         text: String
@@ -170,26 +161,24 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
         val glossaryListStr = if (glossaryWords.isNullOrEmpty()) {
             ""
         } else {
-            /**
-             * {
-             *   "test": "检测",
-             *   "internet": "互联网"
-             * }
-             *
-             */
-            val map = mutableMapOf<String, String>()
-            glossaryWords.forEach { item ->
-                map[item.first] = item.second
-            }
-            gson.toJson(map)
+            val map = linkedMapOf<String, String>()
+            glossaryWords.forEach { (src, tgt) -> map[src] = tgt }
+            LlmTranslationSupport.gson.toJson(map)
         }
-        val promptWords = userPrompts.replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangLangName))
-            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangLangName))
+        return userPrompts
+            .replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangName))
+            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangName))
             .replace("{{glossaryList}}", glossaryListStr)
             .replace("{{glossarySensitive}}", if (glossaryIgnoreCase) "insensitive" else "sensitive")
             .replace("{{original}}", text)
+    }
 
-        return promptWords
+    private fun supportedJsonModes(modelName: String): List<JsonFormatMode> {
+        return if (modelName.lowercase(Locale.ROOT).startsWith("claude-3")) {
+            listOf(JsonFormatMode.PROMPT_ONLY)
+        } else {
+            listOf(JsonFormatMode.JSON_SCHEMA, JsonFormatMode.PROMPT_ONLY)
+        }
     }
 
     override fun sendRequest(
@@ -204,84 +193,135 @@ class AnthropicTranslator : LanguageGroupedTranslator() {
         customPrompt: String
     ): List<String> {
         try {
+            val modelName = engineAndModelMap[engineCode]
+            if (modelName.isNullOrBlank()) {
+                logger.error("AnthropicTranslator model not found for engineCode: $engineCode")
+                throw Status.INVALID_ARGUMENT
+                    .withDescription("AnthropicTranslator model not found for engineCode:$engineCode")
+                    .asRuntimeException()
+            }
+
             val srcLangName = LangCodes.langCodeToName(sourceLang)
             val targetLangName = LangCodes.langCodeToName(targetLang)
 
-            val systemMap = mutableMapOf(
-                Pair("role", "system")
-            )
-
-            // Build system prompt, append custom prompt if provided
-            var systemContent = formatSystemPromptWords(
-                srcLangName, targetLangName, glossaryWords, glossaryIgnoreCase
-            )
+            var systemContent = formatSystemPromptWords(srcLangName, targetLangName, glossaryIgnoreCase)
             if (customPrompt.isNotBlank()) {
                 systemContent += "\n$customPrompt"
             }
             if (previousTranslationInputs.isNotEmpty()) {
-                systemContent += "\nPrevious translations for context (DO NOT translate, for reference only):\n${previousTranslationInputs.joinToString("\n")}"
+                systemContent += "\nPrevious translations for context (DO NOT translate, for reference only):\n${
+                    previousTranslationInputs.joinToString("\n")
+                }"
             }
-            systemMap["content"] = systemContent
-
-            val userMap = mutableMapOf(
-                Pair("role", "user")
-            )
 
             val inputStr = CommonUtils.textsToJson(inputs)
-
             val promptWords = formatPromptWords(
                 srcLangName, targetLangName, glossaryWords, glossaryIgnoreCase, inputStr
             )
 
-            userMap["content"] = promptWords
+            val capabilityKey = "$NAME|$url|$modelName"
+            val modeChain = supportedJsonModes(modelName)
+            var currentJsonMode = LlmTranslationSupport.resolveActiveJsonMode(capabilityKey, modeChain)
+            var skipThinking = LlmTranslationSupport.isThinkingParamRejected(capabilityKey)
+            val isLegacyClaude3 = modelName.lowercase(Locale.ROOT).startsWith("claude-3")
 
-            val jsonMap = mutableMapOf<String, Any>(
-                Pair("messages", mutableListOf(systemMap, userMap))
+            val headers = linkedMapOf(
+                "x-api-key" to apiKey,
+                "anthropic-version" to ANTHROPIC_VERSION,
+                "content-type" to "application/json"
             )
 
-            //jsonMap["response_format"] = mapOf(Pair("type", "json_object"))
-            jsonMap["model"] = engineAndModelMap[engineCode]!!
-
-            val payload = disableHtmlEscapingGson.toJson(jsonMap)
-
-            logger.info("ClaudeTranslator translateTexts begin, payload: $payload, src: $sourceLang, target: $targetLang, engine:$engineCode")
-
-            val begin = System.currentTimeMillis()
-            val body: RequestBody = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
-
-            val builder = Request.Builder()
-            builder.url(url)
-                .addHeader("x-api-key", apiKey)
-                .addHeader("anthropic-version", "2023-06-01")
-                .addHeader("content-type", "application/json")
-            val request = builder.post(body).build()
-
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful && Objects.nonNull(response.body)) {
-                val end = System.currentTimeMillis()
-                val result = response.body!!.string()
-                val map = gson.fromJson(result, Map::class.java)
-                var content = ((map["content"] as List<Map<*, *>>)[0]["text"] as String).trim()
-
-                content = content.replace(" ", " ")
-                content = content.trim()
-
-                if (content.startsWith("[")) {
-                    content = "{\"translations\":$content}"
+            for (negotiationStep in 0..2) {
+                val requestMap = linkedMapOf<String, Any>(
+                    "model" to modelName,
+                    "max_tokens" to JSON_MAX_TOKENS,
+                    "system" to systemContent,
+                    "messages" to listOf(mapOf("role" to "user", "content" to promptWords))
+                )
+                if (!skipThinking && !isLegacyClaude3 && enableThinking != true) {
+                    requestMap["thinking"] = mapOf("type" to "disabled")
+                }
+                LlmTranslationSupport.buildAnthropicOutputConfig(currentJsonMode)?.let {
+                    requestMap["output_config"] = it
                 }
 
-                val results = CommonUtils.jsonStrToList(content, inputs)
-                logger.info("ClaudeTranslator translateTexts end, time: ${end - begin} ms, result: ${results}, input: ${inputs}, src: ${sourceLang}, target: ${targetLang}, engine:${engineCode}")
-                return results
-            } else {
-                logger.error("ClaudeTranslator return code invalid,  input:${inputs}, code:${response.code}")
-                throw Status.UNAVAILABLE.withDescription("ClaudeTranslator return code invalid, code:${response.code}")
-                    .asRuntimeException()
+                val payloadJson = LlmTranslationSupport.payloadGson.toJson(requestMap)
+                logger.info("AnthropicTranslator translateTexts begin, url: $url, model: $modelName, mode: $currentJsonMode, payload: $payloadJson, src: $sourceLang, target: $targetLang, engine: $engineCode")
+
+                val httpResult = LlmTranslationSupport.executePostWithRetry(
+                    client = client,
+                    url = url,
+                    headers = headers,
+                    payloadJson = payloadJson,
+                    logger = logger,
+                    providerTag = "AnthropicTranslator",
+                    secretToRedact = apiKey,
+                    maxTransientRetries = 1
+                )
+
+                if (httpResult.isSuccessful) {
+                    val map = LlmTranslationSupport.gson.fromJson(httpResult.body, Map::class.java)
+                        ?: throw Status.UNAVAILABLE
+                            .withDescription("AnthropicTranslator returned empty JSON, model:$modelName")
+                            .asRuntimeException()
+
+                    val stopReason = map["stop_reason"]?.toString()
+                    if (LlmTranslationSupport.isContentFilterFinishReason(stopReason)) {
+                        throw Status.UNAVAILABLE
+                            .withDescription("AnthropicTranslator content filtered ($stopReason), model:$modelName")
+                            .asRuntimeException()
+                    }
+
+                    val blocks = (map["content"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
+                    val rawText = blocks
+                        .filter { it["type"] == "text" }
+                        .joinToString("") { it["text"]?.toString().orEmpty() }
+
+                    val normalizedContent = LlmTranslationSupport.normalizeLlmJsonText(rawText)
+                    if (normalizedContent.isBlank()) {
+                        throw Status.UNAVAILABLE
+                            .withDescription("AnthropicTranslator returned empty content (stop_reason=$stopReason), model:$modelName")
+                            .asRuntimeException()
+                    }
+
+                    val results = CommonUtils.jsonStrToList(normalizedContent, inputs)
+                    logger.info("AnthropicTranslator translateTexts end, time: ${httpResult.elapsedMs} ms, mode: $currentJsonMode, result: $results, input: $inputs, src: $sourceLang, target: $targetLang, engine: $engineCode, model: $modelName")
+                    return results
+                }
+
+                val code = httpResult.code
+                val errorSummary = LlmTranslationSupport.extractConciseErrorMessage(httpResult.body, apiKey)
+
+                if (LlmTranslationSupport.isUnsupportedFormatError(code, httpResult.body)) {
+                    val downgraded = LlmTranslationSupport.downgradeJsonMode(capabilityKey, currentJsonMode, modeChain)
+                    if (downgraded != null) {
+                        logger.warn("AnthropicTranslator output_config unsupported (HTTP $code) for $modelName, downgrading to $downgraded, err:$errorSummary")
+                        currentJsonMode = downgraded
+                        continue
+                    }
+                }
+
+                if (!skipThinking && LlmTranslationSupport.isUnsupportedThinkingError(code, httpResult.body)) {
+                    LlmTranslationSupport.markThinkingParamRejected(capabilityKey)
+                    skipThinking = true
+                    logger.warn("AnthropicTranslator thinking param rejected (HTTP $code) for $modelName, retrying without thinking, err:$errorSummary")
+                    continue
+                }
+
+                logger.error("AnthropicTranslator return code invalid, engine:$engineCode, model:$modelName, code:$code, error:$errorSummary, input:$inputs")
+                val description = if (errorSummary.isNotEmpty()) {
+                    "AnthropicTranslator return code invalid, model:$modelName, code:$code, detail:$errorSummary"
+                } else {
+                    "AnthropicTranslator return code invalid, model:$modelName, code:$code"
+                }
+                throw Status.UNAVAILABLE.withDescription(description).asRuntimeException()
             }
+
+            throw Status.UNAVAILABLE
+                .withDescription("AnthropicTranslator capability negotiation exhausted, model:$modelName")
+                .asRuntimeException()
         } catch (e: Exception) {
-            logger.warn(
-                "ClaudeTranslator failure, input:${inputs}, error:${e}", e
-            )
+            logger.warn("AnthropicTranslator failure, engine:$engineCode, input:$inputs, error:$e", e)
             throw e
         }
     }

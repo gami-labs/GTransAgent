@@ -12,6 +12,6 @@ class OpenAITranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("gpt-4.1-nano", "gpt-4o-mini")
+        return listOf("gpt-6-luna", "gpt-5.4-nano", "gpt-4o-mini")
     }
 }

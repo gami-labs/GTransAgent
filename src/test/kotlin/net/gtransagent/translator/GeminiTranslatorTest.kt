@@ -12,6 +12,6 @@ class GeminiTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("gemini-2.0-flash", "ministral-8b")
+        return listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium")
     }
 }

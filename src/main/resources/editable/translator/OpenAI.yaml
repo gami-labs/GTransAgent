@@ -1,20 +1,25 @@
 # This file is used to configure the OpenAI translator
 
-# url is the URL of the OpenAI API
-url: https://api.openai.com/v1/chat/completions
+# url is the URL of the OpenAI API.
+# Both Responses API (https://api.openai.com/v1/responses) and Chat Completions API
+# (https://api.openai.com/v1/chat/completions, or third-party OpenAI-compatible proxies) are supported.
+url: https://api.openai.com/v1/responses
 # or set OPENAI_API_KEY in environment.
 apiKey:
 
 engineMapping:
-  gpt-4o-mini: # engineCode
-    name: Gpt 4 mini # engineName
-    model: gpt-4o-mini # modelCode
-  gpt-4.1-nano: # engineCode
-    name: Gpt 4.1 nano # engineName
-    model: gpt-4.1-nano # modelCode
+  gpt-6-luna: # engineCode
+    name: GPT-6 Luna # engineName
+    model: gpt-6-luna # modelCode
+  gpt-5.4-nano: # engineCode
+    name: GPT-5.4 Nano # engineName
+    model: gpt-5.4-nano # modelCode
   gpt-5.4-mini: # engineCode
-    name: Gpt 5.4 mini # engineName
+    name: GPT-5.4 Mini # engineName
     model: gpt-5.4-mini # modelCode
+  gpt-4o-mini: # engineCode
+    name: GPT-4o Mini # engineName
+    model: gpt-4o-mini # modelCode
 # you can add more engines here
 
 
@@ -36,12 +41,11 @@ engineMapping:
 
 concurrent: 3  # Number of concurrent requests
 
-# Thinking-mode switch (optional). Leave it commented out to keep the model default.
-# Set to false to minimize reasoning (reasoning_effort = "minimal") for faster responses.
-# Only valid for reasoning models (o-series / GPT-5). Sending it to a non-reasoning model
-# such as gpt-4o-mini / gpt-4.1-nano returns a 400 error, so keep it commented for those.
-
-# enableThinking: false
+# Thinking-mode switch (optional). Disabled (false) by default for low-latency translation:
+# - On Responses API (/v1/responses): sets reasoning = {"effort": "none"} for reasoning models.
+# - On Chat Completions (/v1/chat/completions): sets reasoning_effort = "minimal" for reasoning models.
+# Non-reasoning models (e.g. gpt-4o-mini, gpt-4.1-nano) automatically omit reasoning parameters.
+enableThinking: false
 
 systemPrompts: |
     You are a professional translation processor. Strictly follow:

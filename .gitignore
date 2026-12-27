@@ -47,3 +47,5 @@ releases/
 .idea/
 *.xml~
 .skey
+AGENTS.md
+refs/

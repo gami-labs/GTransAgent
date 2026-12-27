@@ -12,6 +12,6 @@ class AliyunBailianTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("qwen-turbo", "deepseek-v3-aliyun")
+        return listOf("qwen3.8-flash", "deepseek-v4.1-flash-aliyun")
     }
 }

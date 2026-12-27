@@ -89,6 +89,9 @@ interface ITranslator {
     fun initOkHttpClient(): OkHttpClient {
         val logInterceptor = HttpLoggingInterceptor { message -> logger.info(message) }
         logInterceptor.redactHeader("apikey")
+        logInterceptor.redactHeader("api-key")
+        logInterceptor.redactHeader("x-api-key")
+        logInterceptor.redactHeader("x-goog-api-key")
         logInterceptor.redactHeader("Authorization")
         logInterceptor.setLevel(HttpLoggingInterceptor.Level.BASIC)
         val builder = OkHttpClient.Builder().connectTimeout(120, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS)

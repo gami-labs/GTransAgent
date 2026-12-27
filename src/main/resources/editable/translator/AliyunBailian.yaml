@@ -1,23 +1,23 @@
 # This file is used to configure the Aliyun Bailian translator
 
-# url is the URL of the Aliyun Bailian API
+# url is the URL of the Aliyun Bailian (DashScope OpenAI-compatible) API
 # https://bailian.console.aliyun.com/
 url: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
-# or set ALIYUN_BAILIAN_API_KEY in environment.
+# or set ALIYUN_BAILIAN_API_KEY (or DASHSCOPE_API_KEY) in environment.
 apiKey:
 
-# all modes can find in the following link
+# all models can be found in the following link
 # https://bailian.console.aliyun.com/?tab=model#/model-market
 engineMapping:
+  qwen3.8-flash: # engineCode
+    name: 通义千问-3.8-Flash # engineName
+    model: qwen3.8-flash # modelCode, call API
   qwen-plus: # engineCode
     name: 通义千问-Plus # engineName
-    model: qwen-plus # modelCode, call API
-  qwen-turbo: # engineCode
-    name: 通义千问-Turbo # engineName
-    model: qwen-turbo # modelCode
-  deepseek-v3-aliyun: # engineCode
-    name: DeepSeek V3 (Aliyun) # engineName
-    model: deepseek-v3 # modelCode
+    model: qwen-plus # modelCode
+  deepseek-v4.1-flash-aliyun: # engineCode
+    name: DeepSeek-V4.1-Flash (Aliyun) # engineName
+    model: deepseek-v4.1-flash # modelCode
 # you can add more engines here
 
 
@@ -39,11 +39,9 @@ engineMapping:
 
 concurrent: 3  # Number of concurrent requests
 
-# Thinking-mode switch (optional). Leave it commented out to keep the provider default.
-# Set to false to disable the model's thinking step for faster responses, or true to enable it.
-# Only effective for Qwen hybrid-thinking models (e.g. qwen-plus, qwen-turbo) that support
-# the "enable_thinking" parameter. Note: hybrid models in non-streaming mode require false.
-# enableThinking: false
+# Thinking-mode switch (optional). Disabled (false) by default for faster non-streaming JSON translation.
+# Set to true to enable the model's thinking step on supported Qwen / DeepSeek hybrid-thinking models.
+enableThinking: false
 
 systemPrompts: |
     You are a professional translation processor. Strictly follow:

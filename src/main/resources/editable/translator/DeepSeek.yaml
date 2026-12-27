@@ -6,16 +6,16 @@ url: https://api.deepseek.com/chat/completions
 # or set DEEPSEEK_API_KEY in environment.
 apiKey:
 
-# all modes can find in the following link
+# all models can be found in the following link
 # https://api-docs.deepseek.com/
 engineMapping:
-  deepseek-v4-flash: # engineCode
-    name: DeepSeek-V4-Flash # engineName
-    model: deepseek-v4-flash # Model ID, API parameters.
-  # deepseek-v4-pro: # engineCode
-  #   name: DeepSeek-V4-Pro # engineName
-  #   model: deepseek-v4-pro # Model ID, API parameters.
-# you can add more engines here
+  deepseek-flash: # engineCode
+    name: DeepSeek Flash # engineName
+    model: deepseek-flash # Model ID, API parameters.
+  deepseek-chat: # engineCode
+    name: DeepSeek Chat # engineName
+    model: deepseek-chat # Model ID, API parameters.
+# you can add more engines here (e.g. deepseek-v4-flash on Bailian, deepseek-v3-2-251201 on Ark)
 
 
 ##
@@ -36,12 +36,12 @@ engineMapping:
 
 concurrent: 3  # Number of concurrent requests
 
-# Thinking-mode switch (optional). Default: thinking disabled.
+# Thinking-mode switch (optional). Disabled (false) by default for faster translation responses.
 # Set to true to enable thinking mode for improved translation quality.
-# enableThinking: true
+enableThinking: false
 
 # Reasoning intensity (optional). Only effective when thinking is enabled.
-# Default: "high". Set to "max" for strongest reasoning on complex tasks.
+# Valid values: "high" (default), "max" (strongest reasoning).
 # reasoningEffort: "max"
 
 systemPrompts: |

@@ -12,6 +12,6 @@ class AnthropicTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("claude-3-haiku")
+        return listOf("claude-haiku-5-5")
     }
 }

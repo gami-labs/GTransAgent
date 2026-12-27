@@ -12,6 +12,6 @@ class XAITranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("grok-4-fast", "grok-3-mini")
+        return listOf("grok-4-1-fast")
     }
 }

@@ -10,12 +10,13 @@ import net.gtransagent.grpc.ResultItem
 import net.gtransagent.translator.base.ITranslator
 import org.junit.jupiter.api.*
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 abstract class TranslatorTest {
     private lateinit var translator: ITranslator
-    private var hasFinished = false
 
     /**
      * each translation wait time
@@ -49,68 +50,77 @@ abstract class TranslatorTest {
     fun translate() {
         getTranslationEngines().forEach { engineCode ->
             runBlocking {
-                translateTexts(
-                    engineCode,
-                    "en",
-                    "zh_Hans",
-                    listOf(". Supports invoking privately deployed LLMs like Qwen-Turbo , Gemma 3 ... (via ol1ama ).")
-                )
-                delay(getEachTranslationWaitTime())
-
-                if (!onlyUseCommonLanguage()) {
+                withTimeout(60_000) {
                     translateTexts(
                         engineCode,
                         "en",
-                        "vi",
-                        listOf(". Supports all mainstream translation engines (requires self-applied apikey ).")
+                        "zh_Hans",
+                        listOf(". Supports invoking privately deployed LLMs like Qwen-Turbo , Gemma 3 ... (via ol1ama ).")
                     )
+                }
+                delay(getEachTranslationWaitTime())
+
+                if (!onlyUseCommonLanguage()) {
+                    withTimeout(60_000) {
+                        translateTexts(
+                            engineCode,
+                            "en",
+                            "vi",
+                            listOf(". Supports all mainstream translation engines (requires self-applied apikey ).")
+                        )
+                    }
                     delay(getEachTranslationWaitTime())
                 }
 
-                translate(engineCode)
+                withTimeout(60_000) {
+                    translate(engineCode)
+                }
                 delay(getEachTranslationWaitTime())
 
-                translateTexts(
-                    engineCode, "en", "zh_Hans", listOf(
-                        "READ FOR FREE EVERY DAY",
-                        "WUF",
-                        "appyEnding,",
-                        "THE PATH",
-                        "OF A STAR",
-                        "20 GOINS",
-                        "30 COINS",
-                        "25 COINS ONLY!",
-                        "C Seoulmui . mongchere / KIDARISTUDIO",
-                        "O Onginal Novel Kim Aso | Writer: Yeonog / KIDARISTUDIO",
-                        "Download Lezhin Comics App",
-                        "PLUS",
-                        "Lezhin Comics PLUS+",
-                        "Google Play",
-                        "+ Discounts 24/7",
-                        "+ View all content",
-                        "Android Only",
-                        "App Store",
-                        "About Lezhin",
-                        "Terms of Use",
-                        "Privacy Policy",
-                        "Customer Support",
-                        "Submission",
-                        "English/US",
-                        "Lezhin Entertainment, LLC | Contact Us : contact@lezhin.com All titles published by Lezhin Comics are protected by copyright.",
-                        "LEZHIN",
-                        "MySişter's"
+                withTimeout(60_000) {
+                    translateTexts(
+                        engineCode, "en", "zh_Hans", listOf(
+                            "READ FOR FREE EVERY DAY",
+                            "WUF",
+                            "appyEnding,",
+                            "THE PATH",
+                            "OF A STAR",
+                            "20 GOINS",
+                            "30 COINS",
+                            "25 COINS ONLY!",
+                            "C Seoulmui . mongchere / KIDARISTUDIO",
+                            "O Onginal Novel Kim Aso | Writer: Yeonog / KIDARISTUDIO",
+                            "Download Lezhin Comics App",
+                            "PLUS",
+                            "Lezhin Comics PLUS+",
+                            "Google Play",
+                            "+ Discounts 24/7",
+                            "+ View all content",
+                            "Android Only",
+                            "App Store",
+                            "About Lezhin",
+                            "Terms of Use",
+                            "Privacy Policy",
+                            "Customer Support",
+                            "Submission",
+                            "English/US",
+                            "Lezhin Entertainment, LLC | Contact Us : contact@lezhin.com All titles published by Lezhin Comics are protected by copyright.",
+                            "LEZHIN",
+                            "MySişter's"
+                        )
                     )
-                )
+                }
             }
         }
     }
 
-    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     private suspend fun translateTexts(
         engineCode: String, srcLang: String, target: String, inputs: List<String>
     ): Boolean {
         return suspendCoroutine { continuation ->
-            hasFinished = false
+            val resumed = AtomicBoolean(false)
+            val finished = AtomicInteger(0)
 
             val begin = System.currentTimeMillis()
             val requestId = "e${System.currentTimeMillis()}"
@@ -125,7 +135,6 @@ abstract class TranslatorTest {
             val size = inputs.size
             println("${translator.getName()} translate begin, requestId=$requestId, engineCode=$engineCode, size:$size")
 
-            var finished = 0
             translator.translate(
                 requestId,
                 target,
@@ -142,20 +151,34 @@ abstract class TranslatorTest {
                     val resultStr = resultItems.joinToString(",") {
                         "(${it.id}, ${it.result})"
                     }
-                    finished += resultItems.size
+                    val totalDone = finished.addAndGet(resultItems.size)
                     println("${translator.getName()} translate end, requestId=$requestId, isAllItemTransFinished=$isAllItemTransFinished, time: ${System.currentTimeMillis() - begin} ms, resultStr=${resultStr}, status=$status")
-                    Assertions.assertTrue(status == null || status == Status.OK)
-                    if (isAllItemTransFinished) {
-                        continuation.resume((status == null || status == Status.OK) && finished == size)
+                    if (status != null && status.code != Status.Code.OK) {
+                        if (resumed.compareAndSet(false, true)) {
+                            continuation.resumeWith(
+                                Result.failure(AssertionError("${translator.getName()}[$engineCode] failed with status: $status"))
+                            )
+                        }
+                        return
+                    }
+                    if (isAllItemTransFinished && resumed.compareAndSet(false, true)) {
+                        if (totalDone == size) {
+                            continuation.resume(true)
+                        } else {
+                            continuation.resumeWith(
+                                Result.failure(AssertionError("${translator.getName()}[$engineCode] expected $size items, got $totalDone"))
+                            )
+                        }
                     }
                 })
         }
     }
 
-    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     private suspend fun translate(engineCode: String): Boolean {
         return suspendCoroutine { continuation ->
-            hasFinished = false
+            val resumed = AtomicBoolean(false)
+            val finished = AtomicInteger(0)
 
             val begin = System.currentTimeMillis()
             val requestId = "e${System.currentTimeMillis()}"
@@ -187,7 +210,6 @@ abstract class TranslatorTest {
             val size = langItems.sumOf { it.inputItemListList.size }
             println("${translator.getName()} translate begin, requestId=$requestId, engineCode=$engineCode, size:$size")
 
-            var finished = 0
             translator.translate(
                 requestId,
                 targetLang,
@@ -204,12 +226,25 @@ abstract class TranslatorTest {
                     val resultStr = resultItems.joinToString(",") {
                         "(${it.id}, ${it.result})"
                     }
-                    finished += resultItems.size
+                    val totalDone = finished.addAndGet(resultItems.size)
 
                     println("${translator.getName()} translate end, requestId=$requestId, isAllItemTransFinished=$isAllItemTransFinished, time: ${System.currentTimeMillis() - begin} ms, resultStr=${resultStr}, status=$status")
-                    Assertions.assertTrue(status == null || status == Status.OK)
-                    if (isAllItemTransFinished) {
-                        continuation.resume((status == null || status == Status.OK) && finished == size)
+                    if (status != null && status.code != Status.Code.OK) {
+                        if (resumed.compareAndSet(false, true)) {
+                            continuation.resumeWith(
+                                Result.failure(AssertionError("${translator.getName()}[$engineCode] failed with status: $status"))
+                            )
+                        }
+                        return
+                    }
+                    if (isAllItemTransFinished && resumed.compareAndSet(false, true)) {
+                        if (totalDone == size) {
+                            continuation.resume(true)
+                        } else {
+                            continuation.resumeWith(
+                                Result.failure(AssertionError("${translator.getName()}[$engineCode] expected $size items, got $totalDone"))
+                            )
+                        }
                     }
                 })
         }

@@ -1,4 +1,4 @@
-# This file is used to configure the BigModel translator
+# This file is used to configure the BigModel (Zhipu ChatGLM) translator
 
 # url is the URL of the BigModel API
 # https://bigmodel.cn/usercenter/proj-mgmt/apikeys
@@ -6,18 +6,15 @@ url: https://open.bigmodel.cn/api/paas/v4/chat/completions
 # or set BIGMODEL_API_KEY in environment.
 apiKey:
 
-# all modes can find in the following link
+# all models can be found in the following link
 # https://bigmodel.cn/console/modelcenter/square
 engineMapping:
-  glm-4-plus: # engineCode
-    name: GLM-4-Plus # engineName
-    model: glm-4-plus # Model ID, API parameters.
-  glm-4-flash: # engineCode
-    name: GLM-4-Flash # engineName
-    model: glm-4-flash-250414 # Model ID, API parameters.
-  glm-4-long: # engineCode
-    name: GLM-4-Long # engineName
-    model: glm-4-long # Model ID, API parameters.
+  glm-5.3-flashx: # engineCode
+    name: GLM-5.3-FlashX # engineName
+    model: glm-5.3-flashx # Model ID, API parameters.
+  glm-5.3-flash: # engineCode
+    name: GLM-5.3-Flash # engineName
+    model: glm-5.3-flash # Model ID, API parameters.
 # you can add more engines here
 
 
@@ -39,11 +36,10 @@ engineMapping:
 
 concurrent: 3  # Number of concurrent requests
 
-# Thinking-mode switch (optional). Leave it commented out to keep the provider default.
-# Set to false to disable the model's thinking step for faster responses, or true to enable it.
-# Only effective for GLM-4.5+ models that support the "thinking" parameter; older models
-# (e.g. glm-4-plus, glm-4-flash) do not support it.
-# enableThinking: false
+# Thinking-mode switch (optional). Disabled (false) by default for low-latency translation:
+# - For GLM-5.3 models (where thinking is always enabled), false sets reasoning_effort = "low" to minimize latency.
+# - For GLM-4.5 / 4.7 hybrid models, false sends thinking = {"type": "disabled"}.
+enableThinking: false
 
 systemPrompts: |
     You are a professional translation processor. Strictly follow:

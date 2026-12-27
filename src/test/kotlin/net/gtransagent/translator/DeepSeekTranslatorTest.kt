@@ -12,6 +12,6 @@ class DeepSeekTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("deepseek-chat")
+        return listOf("deepseek-flash")
     }
 }

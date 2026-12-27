@@ -12,6 +12,6 @@ class MistralTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("mistral-small", "ministral-8b")
+        return listOf("mistral-small-2603")
     }
 }

@@ -1,298 +1,83 @@
 package net.gtransagent.translator
 
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import io.grpc.Status
-import net.gtransagent.core.PublicConfig
-import net.gtransagent.internal.CommonUtils
-import net.gtransagent.internal.LangCodes
-import net.gtransagent.translator.base.LanguageGroupedTranslator
-import okhttp3.MediaType
-import org.slf4j.Logger
-import org.slf4j.LoggerFactory
-import java.net.URL
+import net.gtransagent.translator.support.AbstractOpenAiTranslator
+import net.gtransagent.translator.support.JsonFormatMode
 import java.util.*
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
- *
- * https://platform.openai.com/
- *
+ * OpenAI / Azure OpenAI translator aligned with gaminik-server ChatGPTRepository:
+ * - Supports OpenAI Responses API (/v1/responses, e.g. gpt-6-luna, gpt-5.4-nano) with strict text.format JSON Schema
+ *   and reasoning.effort = "none" when thinking is disabled;
+ * - Supports OpenAI Chat Completions (/v1/chat/completions, e.g. gpt-4o-mini) and Azure OpenAI deployments
+ *   with strict response_format JSON Schema and automatic fallback to json_object / prompt-only.
  */
-class OpenAITranslator : LanguageGroupedTranslator() {
-    private val logger: Logger = LoggerFactory.getLogger(this::class.java)
-
-    private val gson = Gson()
-
-    private val disableHtmlEscapingGson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
-
-    val DEFAULT_SYSTEM_PROMPTS = """
-        You are a professional translation processor. Strictly follow:
-        1. Maintain strict ID-text correspondence
-        2. Detect and correct OCR errors (e.g., character confusion, missing symbols)
-        3. Apply vocabulary replacements during translation
-        4. Preserve JSON structure with proper escaping
-        5. Output only required translations
-    """.trimIndent()
-
-    val DEFAULT_USER_PROMPTS = """
-        Translate JSON entries to {{targetLang}}:
-        
-        Input Format:
-        [{"id":1,"text":"Source Text"}]
-        
-        Output Format:
-        {"translations":[{"id":1,"text":"Translated Text"}]}
-        
-        Vocabulary (case-{{glossarySensitive}}):
-        {{glossaryList}}
-        
-        Instructions:
-        1. Processing sequence:
-           - Phase 1: Fix OCR errors (e.g., 1↔l, 0↔O, missing punctuation)
-           - Phase 2: Translate text while applying vocabulary replacements
-           - Phase 3: Ensure JSON-safe escaping for all outputs
-        2. Preserve numerical values and technical codes unchanged
-        3. Never add explanations or non-requested content
-        
-        
-        BEGIN INPUT:
-        {{original}}
-    """.trimIndent()
+class OpenAITranslator : AbstractOpenAiTranslator() {
 
     companion object {
         const val NAME = "OpenAI"
-    }
 
-    private var url: String = "https://api.openai.com/v1/chat/completions"
-    private var systemPrompts = DEFAULT_SYSTEM_PROMPTS
-    private var userPrompts = DEFAULT_USER_PROMPTS
-
-    private var engineAndModelMap: MutableMap<String, String> = mutableMapOf()
-    private var supportedEngines: MutableList<PublicConfig.TranslateEngine> = mutableListOf()
-
-    private lateinit var apiKey: String
-
-    /**
-     * Tri-state thinking-mode switch. null = unset (do not send any parameter, keep model default);
-     * false = minimize reasoning (reasoning_effort = "minimal") to speed up responses; true = keep model default.
-     * Only valid for reasoning models (o-series / GPT-5); sending it to a non-reasoning model (e.g. gpt-4o)
-     * causes the API to return a 400 error, so leave it unset unless the engine maps to a reasoning model.
-     */
-    private var enableThinking: Boolean? = null
-
-    override fun getName(): String {
-        return NAME
-    }
-
-    override fun isSupported(srcLanguage: String, targetLanguage: String): Boolean {
-        return true
-    }
-
-    override fun isSupported(targetLanguage: String): Boolean {
-        return true
-    }
-
-    override fun getSupportedEngines(): List<PublicConfig.TranslateEngine> {
-        return supportedEngines
-    }
-
-    override fun init(configs: Map<*, *>): Boolean {
-        if (configs["url"] != null && (configs["url"] as String).isNotBlank()) {
-            url = (configs["url"] as String).trim()
+        internal fun isNonReasoningOpenAiModel(modelName: String): Boolean {
+            val lower = modelName.trim().lowercase(Locale.ROOT)
+            return lower.startsWith("gpt-3.5") ||
+                lower.startsWith("gpt-4o") ||
+                lower.startsWith("gpt-4.1") ||
+                lower.startsWith("gpt-4-") ||
+                lower == "gpt-4" ||
+                lower.startsWith("chatgpt-4o")
         }
 
-        try {
-            URL(url)
-        } catch (e: Exception) {
-            logger.error("OpenAITranslator init failed, url is invalid: $url")
-            return false
+        internal fun isAzureOpenAiUrl(targetUrl: String): Boolean {
+            return targetUrl.contains(".openai.azure.com", ignoreCase = true)
         }
+    }
 
-        val fileApiKey = (configs["apiKey"] as String?)
+    override val defaultUrl: String = "https://api.openai.com/v1/responses"
+    override val apiKeyEnvVars: List<String> = listOf("OPENAI_API_KEY", "AZURE_OPENAI_API_KEY")
 
-        apiKey = if (fileApiKey.isNullOrBlank()) {
-            (System.getenv("OPENAI_API_KEY") ?: "").trim()
+    override fun getName(): String = NAME
+
+    override fun isResponsesApiEndpoint(targetUrl: String, modelName: String): Boolean {
+        return !isAzureOpenAiUrl(targetUrl) && targetUrl.trimEnd('/').endsWith("/responses", ignoreCase = true)
+    }
+
+    override fun shouldIncludeModelField(targetUrl: String): Boolean {
+        return !isAzureOpenAiUrl(targetUrl) || !targetUrl.contains("/deployments/", ignoreCase = true)
+    }
+
+    override fun buildHeaders(targetUrl: String, modelName: String): Map<String, String> {
+        return if (isAzureOpenAiUrl(targetUrl)) {
+            linkedMapOf("api-key" to apiKey, "Content-Type" to "application/json")
         } else {
-            fileApiKey.trim()
+            super.buildHeaders(targetUrl, modelName)
         }
-
-        if (apiKey.isBlank()) {
-            logger.error("OpenAITranslator init failed, OpenAI apiKey not found. Please set apiKey in OpenAI.yaml or OPENAI_API_KEY in environment.")
-            return false
-        }
-
-        mConcurrent = (configs["concurrent"] as Int?) ?: 1
-        // Read the optional thinking-mode switch; absent key leaves it null (no parameter sent).
-        enableThinking = configs["enableThinking"] as Boolean?
-        systemPrompts = ((configs["systemPrompts"] as String?) ?: DEFAULT_SYSTEM_PROMPTS).trim()
-        userPrompts = ((configs["userPrompts"] as String?) ?: DEFAULT_USER_PROMPTS).trim()
-
-        if (configs["engineMapping"] == null || (configs["engineMapping"] as Map<String, Map<String, String>>).isEmpty()) {
-            logger.error("OpenAITranslator init failed, engineMapping is null or empty")
-            return false
-        }
-
-        try {
-            val engineMapping = (configs["engineMapping"] as Map<String, Map<String, String>>)
-            engineMapping.forEach { (engineCode, value) ->
-                val engineName = value["name"] as String
-                val engineModel = value["model"] as String
-
-                supportedEngines.add(PublicConfig.TranslateEngine().apply {
-                    code = engineCode
-                    name = engineName
-                })
-
-                engineAndModelMap[engineCode] = engineModel
-            }
-        } catch (e: Exception) {
-            logger.error("OpenAITranslator init failed, engineMapping is invalid: $e")
-            return false
-        }
-
-        logger.info("OpenAITranslator init success, url: $url, supportedEngines: $supportedEngines")
-        return true
     }
 
-
-    private fun formatSystemPromptWords(
-        srcLangLangName: String,
-        targetLangLangName: String,
-        glossaryWords: List<Pair<String, String>>?,
-        glossaryIgnoreCase: Boolean
-    ): String {
-        return systemPrompts.replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangLangName))
-            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangLangName))
-            .replace("{{glossarySensitive}}", if (glossaryIgnoreCase) "insensitive" else "sensitive").trim()
-    }
-
-    private fun formatPromptWords(
-        srcLangLangName: String,
-        targetLangLangName: String,
-        glossaryWords: List<Pair<String, String>>?,
-        glossaryIgnoreCase: Boolean,
-        text: String
-    ): String {
-        val glossaryListStr = if (glossaryWords.isNullOrEmpty()) {
-            ""
+    override fun resolveJsonModeChain(targetUrl: String, modelName: String): List<JsonFormatMode> {
+        return if (modelName.trim().lowercase(Locale.ROOT).startsWith("gpt-3.5")) {
+            listOf(JsonFormatMode.JSON_OBJECT, JsonFormatMode.PROMPT_ONLY)
         } else {
-            /**
-             * {
-             *   "test": "检测",
-             *   "internet": "互联网"
-             * }
-             *
-             */
-            val map = mutableMapOf<String, String>()
-            glossaryWords.forEach { item ->
-                map[item.first] = item.second
-            }
-            gson.toJson(map)
+            listOf(JsonFormatMode.JSON_SCHEMA, JsonFormatMode.JSON_OBJECT, JsonFormatMode.PROMPT_ONLY)
         }
-        val promptWords = userPrompts.replace("{{targetLang}}", LangCodes.langNameUppercase(targetLangLangName))
-            .replace("{{srcLang}}", LangCodes.langNameUppercase(srcLangLangName))
-            .replace("{{glossaryList}}", glossaryListStr)
-            .replace("{{glossarySensitive}}", if (glossaryIgnoreCase) "insensitive" else "sensitive")
-            .replace("{{original}}", text)
-
-        return promptWords
     }
 
-    override fun sendRequest(
-        requestId: String,
-        sourceLang: String,
-        targetLang: String,
-        inputs: List<String>,
-        engineCode: String,
-        glossaryWords: List<Pair<String, String>>?,
-        glossaryIgnoreCase: Boolean,
-        previousTranslationInputs: List<String>,
-        customPrompt: String
-    ): List<String> {
-        try {
-            val srcLangName = LangCodes.langCodeToName(sourceLang)
-            val targetLangName = LangCodes.langCodeToName(targetLang)
-
-            val systemMap = mutableMapOf(
-                Pair("role", "system")
-            )
-
-            // Build system prompt, append custom prompt if provided
-            var systemContent = formatSystemPromptWords(
-                srcLangName, targetLangName, glossaryWords, glossaryIgnoreCase
-            )
-            if (customPrompt.isNotBlank()) {
-                systemContent += "\n$customPrompt"
+    override fun customizePayload(
+        payload: MutableMap<String, Any>,
+        targetUrl: String,
+        modelName: String,
+        useResponsesApi: Boolean,
+        activeJsonMode: JsonFormatMode,
+        skipThinkingParams: Boolean
+    ) {
+        if (skipThinkingParams || isNonReasoningOpenAiModel(modelName)) {
+            return
+        }
+        val thinkEnabled = enableThinking
+        if (useResponsesApi) {
+            if (thinkEnabled != true) {
+                payload["reasoning"] = mapOf("effort" to "none")
             }
-            if (previousTranslationInputs.isNotEmpty()) {
-                systemContent += "\nPrevious translations for context (DO NOT translate, for reference only):\n${previousTranslationInputs.joinToString("\n")}"
-            }
-            systemMap["content"] = systemContent
-
-            val userMap = mutableMapOf(
-                Pair("role", "user")
-            )
-
-            val inputStr = CommonUtils.textsToJson(inputs)
-
-            val promptWords = formatPromptWords(
-                srcLangName, targetLangName, glossaryWords, glossaryIgnoreCase, inputStr
-            )
-
-            userMap["content"] = promptWords
-
-            val jsonMap = mutableMapOf<String, Any>(
-                Pair("messages", mutableListOf(systemMap, userMap))
-            )
-
-            jsonMap["response_format"] = mapOf(Pair("type", "json_object"))
-            jsonMap["model"] = engineAndModelMap[engineCode]!!
-
-            // Minimize reasoning only when thinking is explicitly disabled (reasoning models only).
-            if (enableThinking == false) {
-                jsonMap["reasoning_effort"] = "minimal"
-            }
-
-            val payload = disableHtmlEscapingGson.toJson(jsonMap)
-
-            logger.info("OpenAITranslator translateTexts begin, payload: $payload, src: $sourceLang, target: $targetLang, engine:$engineCode")
-
-            val begin = System.currentTimeMillis()
-            val body: RequestBody = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
-
-            val builder = Request.Builder()
-            builder.url(url).addHeader("Authorization", "Bearer $apiKey")
-            val request = builder.post(body).build()
-
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful && Objects.nonNull(response.body)) {
-                val end = System.currentTimeMillis()
-                val result = response.body!!.string()
-                val map = gson.fromJson(result, Map::class.java)
-                var content = ((map["choices"] as List<Map<*, *>>)[0]["message"] as Map<*, *>)["content"].toString()
-                content = content.trim()
-
-                if (content.startsWith("[")) {
-                    content = "{\"translations\":$content}"
-                }
-
-                val results = CommonUtils.jsonStrToList(content, inputs)
-                logger.info("OpenAITranslator translateTexts end, time: ${end - begin} ms, result: ${results}, input: ${inputs}, src: ${sourceLang}, target: ${targetLang}, engine:${engineCode}")
-                return results
-            } else {
-                logger.error("OpenAITranslator return code invalid,  input:${inputs}, code:${response.code}")
-                throw Status.UNAVAILABLE.withDescription("OpenAITranslator return code invalid, code:${response.code}")
-                    .asRuntimeException()
-            }
-        } catch (e: Exception) {
-            logger.warn(
-                "OpenAITranslator failure, input:${inputs}, error:${e}", e
-            )
-            throw e
+        } else if (thinkEnabled == false) {
+            payload["reasoning_effort"] = "minimal"
         }
     }
 }

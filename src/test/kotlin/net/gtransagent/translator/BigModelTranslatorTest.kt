@@ -12,6 +12,6 @@ class BigModelTranslatorTest : TranslatorTest() {
     }
 
     override fun getTranslationEngines(): List<String> {
-        return listOf("glm-4-plus", "glm-4-flash", "glm-4-long")
+        return listOf("glm-5.3-flashx", "glm-5.3-flash")
     }
 }

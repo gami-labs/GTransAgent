@@ -1,15 +1,15 @@
-# This file is used to configure the xAI translator
+# This file is used to configure the xAI (Grok) translator
 # https://docs.x.ai/docs/resources/faq-api/accounts
 
-# url is the URL of the OpenAI API
+# url is the URL of the xAI API
 url: https://api.x.ai/v1/chat/completions
 # or set XAI_API_KEY in environment.
 apiKey:
 
 engineMapping:
-  grok-4-fast: # engineCode
-    name: Grok 4 Fast # engineName
-    model: grok-4-fast-non-reasoning # modelCode
+  grok-4-1-fast: # engineCode
+    name: Grok 4.1 Fast # engineName
+    model: grok-4-1-fast-non-reasoning # modelCode
   grok-3-mini: # engineCode
     name: Grok 3 Mini # engineName
     model: grok-3-mini # modelCode
@@ -35,9 +35,8 @@ engineMapping:
 concurrent: 3  # Number of concurrent requests
 
 # Thinking-mode switch (optional). Leave it commented out to keep the model default.
-# Set to false to minimize reasoning (reasoning_effort = "low") for faster responses.
-# Only valid for reasoning models (e.g. grok-3-mini). Sending it to a non-reasoning model
-# such as grok-4-fast-non-reasoning returns a 400 error, so keep it commented for those.
+# Set to false to minimize reasoning (reasoning_effort = "low") on reasoning models (e.g. grok-3-mini).
+# Non-reasoning models (e.g. grok-4-1-fast-non-reasoning) automatically omit reasoning_effort.
 # enableThinking: false
 
 systemPrompts: |

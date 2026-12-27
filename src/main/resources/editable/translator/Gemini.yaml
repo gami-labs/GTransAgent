@@ -1,19 +1,30 @@
 # This file is used to configure the Gemini translator
 
-# url is the URL of the Gemini API
-# https://ai.google.dev/gemini-api/docs/api-key
+# url is the base URL of the Gemini GenerateContent API
+# Apply for an API key at: https://aistudio.google.com/app/apikey
 url: https://generativelanguage.googleapis.com/v1beta/models/
 # or set GEMINI_API_KEY in environment.
 apiKey:
 
+# Active model list: https://ai.google.dev/gemini-api/docs/models
+# Deprecations & replacements: https://ai.google.dev/gemini-api/docs/deprecations
+# Note: When switching models, make sure to update the `model:` field (not just `name:`).
+# Legacy models such as gemini-2.0-flash and gemini-2.5-pro-preview-03-25 have been shut down (404),
+# and Gemini 2.5 models are restricted for new projects/keys without historical 2.5 usage.
 engineMapping:
-  gemini-2.0-flash: # engineCode
-    name: Gemini 2.0 Flash  # engineName
-    model: gemini-2.0-flash # modelCode
-  gemini-2.5-pro-preview-03-25: # engineCode
-    name: Gemini 2.5 Pro Preview
-    model: gemini-2.5-pro-preview-03-25
-# you can add more engines here
+  gemini-3.1-flash-lite: # engineCode (unique identifier within GTransAgent)
+    name: Gemini 3.1 Flash-Lite # engineName (displayed in Gaminik)
+    model: gemini-3.1-flash-lite # modelCode (must match Gemini API model code)
+  gemini-3.5-flash-lite: # engineCode
+    name: Gemini 3.5 Flash-Lite # engineName
+    model: gemini-3.5-flash-lite # modelCode
+  gemini-3.8-flash: # engineCode
+    name: Gemini 3.8 Flash # engineName
+    model: gemini-3.8-flash # modelCode
+  gemini-helium: # engineCode
+    name: Gemini Helium # engineName
+    model: gemini-helium # modelCode
+# you can add more engines here (e.g., gemini-3.6-flash, gemini-4-neon, gemini-4-carbon)
 
 
 ##
@@ -34,11 +45,18 @@ engineMapping:
 
 concurrent: 3 # Number of concurrent requests
 
-# Thinking-mode switch (optional). Leave it commented out to keep the provider default.
-# Set to false to disable thinking (thinkingBudget = 0) for faster responses, or true for dynamic thinking.
-# Only effective for Gemini 2.5 Flash models that allow disabling thinking; gemini-2.5-pro cannot
-# disable thinking and gemini-2.0-flash has no thinking step.
-# enableThinking: false
+# Thinking-mode switch (optional). Disabled (false) by default for low-latency translation:
+# - false: uses lowest-latency thinking ("minimal" or "low" thinkingLevel on Gemini 3 / Gemini 4 / Helium;
+#          thinkingBudget = 0 on Gemini 2.5 Flash / Flash-Lite).
+# - true:  uses deeper reasoning ("high" thinkingLevel on Gemini 3 / Gemini 4 / Helium;
+#          thinkingBudget = -1 on Gemini 2.5).
+# Comment out both enableThinking and thinkingLevel to keep the provider default.
+enableThinking: false
+
+# Explicit thinking level override for Gemini 3 and Gemini 4 / Helium models (optional).
+# Valid values depend on model: "minimal", "low", "medium", "high", "xhigh".
+# When set, this overrides enableThinking.
+# thinkingLevel: minimal
 
 systemPrompts: |
     You are a professional translation processor. Strictly follow:
